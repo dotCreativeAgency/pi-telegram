@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="320" viewBox="0 0 960 320">
+  <defs>
+    <radialGradient id="backdrop" cx="49%" cy="42%" r="65%">
+      <stop stop-color="#263955"/>
+      <stop offset="1" stop-color="#141a2e"/>
+    </radialGradient>
+    <linearGradient id="terminal" x2="0" y2="1">
+      <stop stop-color="#c6b7ff"/>
+      <stop offset="1" stop-color="#8d88ed"/>
+    </linearGradient>
+    <linearGradient id="phone" x2="0" y2="1">
+      <stop stop-color="#eefbff"/>
+      <stop offset="1" stop-color="#a9e3ff"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="960" height="320" rx="28" fill="url(#backdrop)"/>
+  <rect x="1" y="1" width="958" height="318" rx="27" fill="none" stroke="#92a5d0" stroke-opacity=".2" stroke-width="2"/>
+  <g fill="#0c1222" opacity=".55">
+    <ellipse cx="280" cy="279" rx="133" ry="13"/>
+    <ellipse cx="725" cy="288" rx="89" ry="11"/>
+  </g>
+  <path d="M111 67Q111 81 125 81Q111 81 111 95Q111 81 97 81Q111 81 111 67Z" fill="#ffda92"/>
+  <path d="M865 211Q865 225 879 225Q865 225 865 239Q865 225 851 225Q865 225 865 211Z" fill="#95e7ff"/>
+  <circle cx="98" cy="216" r="4" fill="#8e93cd"/>
+  <circle cx="638" cy="262" r="4" fill="#8e93cd"/>
+
+  <!-- Winking terminal -->
+  <g transform="rotate(-7 278 169)">
+    <path d="M256 234h44l7 27h-58Z" fill="#6c69ba"/>
+    <rect x="225" y="257" width="106" height="14" rx="7" fill="#a49af5"/>
+    <rect x="150" y="82" width="256" height="161" rx="24" fill="#4c4a8f"/>
+    <rect x="150" y="76" width="256" height="161" rx="24" fill="url(#terminal)"/>
+    <rect x="162" y="88" width="232" height="137" rx="14" fill="#172438"/>
+    <path d="M162 118h232" stroke="#394766" stroke-width="2"/>
+    <circle cx="179" cy="103" r="4" fill="#ff9ea9"/>
+    <circle cx="193" cy="103" r="4" fill="#ffda92"/>
+    <circle cx="207" cy="103" r="4" fill="#94f3d9"/>
+    <path d="M355 103h20" stroke="#7384a5" stroke-width="4" stroke-linecap="round"/>
+    <ellipse cx="247" cy="159" rx="19" ry="23" fill="#b2ffe4"/>
+    <ellipse cx="254" cy="160" rx="8" ry="12" fill="#172438"/>
+    <g fill="none" stroke="#b2ffe4" stroke-width="6" stroke-linecap="round">
+      <path d="M299 158q15-18 30 0"/>
+      <path d="M267 182q12 18 28 1"/>
+    </g>
+    <g fill="#f59fbd" opacity=".85">
+      <ellipse cx="220" cy="184" rx="10" ry="5"/>
+      <ellipse cx="337" cy="179" rx="10" ry="5"/>
+    </g>
+  </g>
+
+  <!-- Paper-plane delivery and typing bubble -->
+  <path d="M429 165q20 2 36-8t38-24" fill="none" stroke="#8edeca" stroke-width="4" stroke-linecap="round" stroke-dasharray="6 10"/>
+  <path d="m451 106 164-45-39 88-49-25-24 19 3-29Z" fill="#bbf9ed"/>
+  <path d="m506 114 109-53-88 63-24 19Z" fill="#56bdbc"/>
+  <path d="m527 124 88-63-39 88Z" fill="#e6fff6"/>
+  <path d="M533 168h52a27 27 0 0 1 27 27v33l-23-9h-56a25.5 25.5 0 0 1 0-51Z" fill="#494574"/>
+  <path d="M533 163h52a27 27 0 0 1 27 27v33l-23-9h-56a25.5 25.5 0 0 1 0-51Z" fill="#baadff"/>
+  <g fill="#382e64">
+    <circle cx="539" cy="189" r="5"/>
+    <circle cx="559" cy="189" r="5"/>
+    <circle cx="579" cy="189" r="5"/>
+  </g>
+
+  <!-- Delighted phone -->
+  <g transform="rotate(10 745 163)">
+    <rect x="810" y="100" width="8" height="34" rx="4" fill="#438cb9"/>
+    <rect x="676" y="52" width="137" height="227" rx="29" fill="#387eac"/>
+    <rect x="676" y="46" width="137" height="227" rx="29" fill="#73cafa"/>
+    <rect x="685" y="55" width="119" height="209" rx="21" fill="url(#phone)"/>
+    <rect x="724" y="65" width="41" height="9" rx="4.5" fill="#213953"/>
+    <rect x="727" y="248" width="35" height="5" rx="2.5" fill="#4883a5"/>
+    <g fill="#213953">
+      <ellipse cx="716" cy="139" rx="12" ry="17"/>
+      <ellipse cx="767" cy="139" rx="12" ry="17"/>
+      <path d="M725 167q15 6 33 0c-1 35-33 35-33 0Z"/>
+    </g>
+    <g fill="#fff">
+      <circle cx="712" cy="134" r="4"/>
+      <circle cx="763" cy="134" r="4"/>
+    </g>
+    <g fill="#f39ab1">
+      <ellipse cx="703" cy="166" rx="9" ry="5"/>
+      <ellipse cx="784" cy="166" rx="9" ry="5"/>
+      <path d="M732 187q10-11 20-1c-6 7-14 8-20 1Z"/>
+    </g>
+  </g>
+  <path d="m835 75 13-9m-8 26 17-2" fill="none" stroke="#ffda92" stroke-width="5" stroke-linecap="round"/>
+</svg>
