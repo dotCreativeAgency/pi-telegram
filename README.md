@@ -2,7 +2,7 @@
 
 **English** · [Italiano](README.it.md)
 
-A TypeScript extension for Pi 1.7.0 and Node.js 22.19+ on Linux. It works in a regular interactive Pi session; you don't need Herdr. Use `/telegram-on` to chat with your existing Pi session from Telegram and receive new terminal prompts and their replies in the bot chat. If you only want to check in on the session, use a [read-only mode](#read-only-modes-optional). The [optional service](#4-start-and-close-a-separate-session-from-your-phone) runs a second, isolated Pi instance instead. You have to enable each mode explicitly from the terminal.
+A TypeScript extension for Pi 1.7.0+ and Node.js 22.19+. Interactive chat uses a regular Pi session; you don't need Herdr. Run it on Linux, on macOS (experimental), or in WSL on Windows. Use `/telegram-on` to chat with your existing Pi session from Telegram and receive new terminal prompts and their replies in the bot chat. If you only want to check in on the session, use a [read-only mode](#read-only-modes-optional). The [optional service](#4-start-and-close-a-separate-session-from-your-phone) runs a second, isolated Pi instance instead. You have to enable each mode explicitly from the terminal.
 
 ## 1. Create a dedicated bot
 
@@ -12,39 +12,45 @@ A TypeScript extension for Pi 1.7.0 and Node.js 22.19+ on Linux. It works in a r
 
 ## 2. Install the extension and save the token
 
-Open a **shell on the machine running Pi**, not the Pi prompt. Clone the repository, enter its directory, and create the symlink:
+Open a **shell on the machine running Pi**, not the Pi prompt. On Windows, [install WSL and a Linux distribution](https://learn.microsoft.com/en-us/windows/wsl/install), then install and run Pi and run the setup script inside that distribution. Keep Pi, the package, and the token files [under your Linux home directory](https://learn.microsoft.com/en-us/windows/wsl/filesystems), not under `/mnt/c`.
+
+**Migrating from a manual install?** Before installing the package, check the old link with `readlink "$HOME/.pi/agent/extensions/pi-telegram"`. Only if it is the symlink you created for your old Pi Telegram checkout, remove that link with `unlink "$HOME/.pi/agent/extensions/pi-telegram"` to avoid loading the extension twice. If the path isn't a symlink or points somewhere else, leave it alone. Don't delete the checkout or any token files; you can reuse your saved tokens.
+
+Install the Git package and list the installed packages:
 
 ```bash
-git clone https://github.com/dotCreativeAgency/pi-telegram.git &&
-cd pi-telegram &&
-mkdir -p "$HOME/.pi/agent/extensions" &&
-ln -sT -- "$PWD" "$HOME/.pi/agent/extensions/pi-telegram"
+pi install git:github.com/dotCreativeAgency/pi-telegram &&
+pi list
 ```
 
-The symlink lets Pi discover the extension, but it doesn't start the bot in other sessions. If the link already exists, check where it points with `readlink "$HOME/.pi/agent/extensions/pi-telegram"`; don't overwrite it without checking.
-
-Still **in the shell, not at the Pi prompt**, run the block below. When prompted, paste the token and press Enter. Your input won't be displayed or saved in your shell history.
+`pi list` shows the installed package path. For the usual location, run:
 
 ```bash
-bash -c '
-  set -eu
-  dir="$HOME/.config/pi-telegram"
-  install -d -m 700 -- "$dir"
-  IFS= read -rsp "Token from BotFather: " token
-  printf "\n"
-  [[ $token =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] || { echo "Invalid token format." >&2; exit 1; }
-  tmp=$(mktemp "$dir/token.XXXXXX")
-  chmod 0600 -- "$tmp"
-  printf "%s\n" "$token" > "$tmp"
-  mv -fT -- "$tmp" "$dir/token"
-'
+cd "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/git/github.com/dotCreativeAgency/pi-telegram"
 ```
 
-The token is stored **in plain text** outside the cloned repository, in `~/.config/pi-telegram/token`. The extension requires a regular file owned by your user account with permissions `0600`. Don't share the token or paste it into a chat.
+If `pi list` shows a different location, change to that exact directory instead. From there, use the same Bash command on Linux and macOS to set up the default bot. If you already have a saved token for the bot, you can skip setup for it.
+
+```bash
+bash scripts/setup-bot.sh
+```
+
+Paste the BotFather token at the silent prompt and press Enter. Don't pass the token on the command line: input at the prompt isn't displayed or saved in shell history. The script asks for confirmation before replacing an existing token file.
+
+To set up named bots, run the script once per name, using a different BotFather bot for each:
+
+```bash
+bash scripts/setup-bot.sh codice
+bash scripts/setup-bot.sh ricerca
+```
+
+Names must be 1–32 characters long. Use only lowercase ASCII letters (`a`–`z`), digits (`0`–`9`), underscores (`_`), and hyphens (`-`), and start with a letter or digit. `status` and `last` are reserved.
+
+Tokens are stored **in plain text** outside the package directory: `~/.config/pi-telegram/token` for the default bot, and `~/.config/pi-telegram/bots/codice` for `codice` (the same pattern applies to other names). Run setup as the same user who runs Pi, not with `sudo`. The script uses private directories (`0700`) and regular token files owned by your user account (`0600`). On macOS, token and configuration paths with extended ACLs are rejected. Don't share tokens or paste them into a chat.
 
 ## 3. Connect the chat to your interactive Pi session
 
-Once you complete the two-step pairing process, `/telegram-on` without arguments enables two-way chat and forwards new turns started in the terminal. Prompts from Telegram use the tools and permissions already active in Pi.
+Once you complete the two-step pairing process, `/telegram-on` without arguments uses the default bot for two-way chat and forwards new turns started in the terminal. Prompts from Telegram use the tools and permissions already active in Pi.
 
 > **Before you approve:** In full chat mode, new terminal prompts and replies are forwarded to Telegram. Pairing doesn't send your history. `/history` sends it only on request, but it can include text from before you connected. Don't request it if the active branch contains sensitive data. Delivered messages can remain on Telegram and can be copied or forwarded.
 
@@ -64,9 +70,15 @@ For each new turn started in the terminal, the bot forwards the prompt text and 
 
 You can't run direct shell commands (`!…`) or Pi slash commands from Telegram. Permission requests still appear in the terminal. If another extension adds messages to a turn and Pi can't tell where the reply came from, the bot doesn't forward it.
 
+### Named bots in separate terminals
+
+Run Pi in two terminals. In step 1 above, use `/telegram-on codice` in the first terminal and `/telegram-on ricerca` in the second, instead of plain `/telegram-on`. Complete the same two-step pairing for each: send its code to that bot's private chat and approve the PIN in the matching terminal.
+
+Each Pi instance has one active bot connection and its own pairing state. Both can run at the same time only with distinct Telegram bots: don't save the same bot token under different names. Each Pi instance keeps using its already selected model; choosing a bot doesn't change the model.
+
 ### Read-only modes (optional)
 
-In step 1 above, use one of the following commands instead of `/telegram-on`. To switch modes, disconnect with `/telegram-off` and pair again. Read-only modes don't forward prompts to Pi. Use `/help` to see the available commands.
+In step 1 above, use one of the following commands instead of `/telegram-on`. Both use the default bot. To switch modes, disconnect with `/telegram-off` and pair again. Read-only modes don't forward prompts to Pi. Use `/help` to see the available commands.
 
 - **`/telegram-on status`**: Only lets you check the project, model, and status with `/status`.
 - **`/telegram-on last`**: Also enables `/last`, which sends only the text of the latest completed reply on the current branch, without reasoning or raw tool output. If Pi is still working, try again later.
@@ -75,10 +87,10 @@ In step 1 above, use one of the following commands instead of `/telegram-on`. To
 
 ## 4. Start and close a separate session from your phone
 
-The service uses **the same bot** as the direct connection. Don't run both at once. You'll need a local Docker installation your user account can access, active access to [OpenCode Go](https://opencode.ai/docs/go/), and an OpenCode API key. The worker uses only OpenCode Go and defaults to `opencode-go/mimo-v2.6-flash` (list price: $0.14 per million input tokens and $0.28 per million output tokens). You don't need an OpenAI key, and the worker doesn't reuse your Pi login. Turn off **Extra Usage** in OpenCode Go if you don't want to be charged for usage beyond the included limits.
+The Docker service (broker) is supported **on Linux only**. The macOS and WSL instructions above are for interactive chat. The broker uses **the default bot**, not a named bot. Don't use that same bot for a direct connection while the broker is running. You'll need a local Docker installation your user account can access, active access to [OpenCode Go](https://opencode.ai/docs/go/), and an OpenCode API key. The worker uses only OpenCode Go and defaults to `opencode-go/mimo-v2.6-flash` (list price: $0.14 per million input tokens and $0.28 per million output tokens). You don't need an OpenAI key, and the worker doesn't reuse your Pi login. Turn off **Extra Usage** in OpenCode Go if you don't want to be charged for usage beyond the included limits.
 
-1. In interactive Pi, run `/telegram-off`, then `/reload`. If you want `/status` to include that Pi session, run **`/telegram-observe`**. It shares only the project, model, and status with the local service, not `/last` or the history.
-2. In a shell, build the Docker image from the project directory:
+1. If interactive Pi is using the default bot, run `/telegram-off` there before starting the broker. To include a Pi session in the broker's `/status`, disconnect any bot in that session with `/telegram-off`, then run `/reload` and **`/telegram-observe`**. This shares only the project, model, and status with the local service, not `/last` or the history.
+2. In a shell, go to the installed package directory shown by `pi list` (see [section 2](#2-install-the-extension-and-save-the-token)) and build the Docker image there:
 
    ```bash
    docker build -t pi-telegram-worker:1.7.0 .
@@ -104,8 +116,11 @@ The service uses **the same bot** as the direct connection. Don't run both at on
 - **Code expired:** Complete both steps within five minutes. If you canceled or someone else tried to pair, run `/telegram-off` and start pairing again.
 - **Bot not responding:** Check the Pi terminal for token or network errors. A polling conflict means a webhook or another program or session is using the same bot. Use a dedicated bot instead of changing another service's webhook.
 - **No typing indicator?** If a plain text prompt from Telegram is still running after a short delay, check the Pi terminal. The typing indicator diagnostics log once per state change: Pi reports whether Telegram accepted the request (which doesn't guarantee your client will show the indicator) or logs an error or code without sensitive data. No extra messages are sent to the chat.
-- **Token exposed:** Revoke it through [@BotFather](https://t.me/BotFather), then save the replacement using the procedure in section 2. Don't send the new token in a chat.
-- **Uninstall:** Run `/telegram-off` first, then `unlink "$HOME/.pi/agent/extensions/pi-telegram"` in a shell, and finally `/reload` in Pi. If you no longer need the token, delete the token file and revoke the token through BotFather.
+- **Token exposed:** Revoke it through [@BotFather](https://t.me/BotFather), then save the replacement using the setup command for that bot in section 2. Don't send the new token in a chat.
+- **Update:** In a shell, run `pi update git:github.com/dotCreativeAgency/pi-telegram`. In each open Pi session where you want the update, run `/reload` once Pi is idle. If connected, use `/telegram-off` first, then reconnect and pair again after the reload.
+- **Uninstall:** Run `/telegram-off` in any connected Pi session, then run `pi remove git:github.com/dotCreativeAgency/pi-telegram` in the shell. Run `/reload` in any open Pi session to unload the extension. Removing the package doesn't delete your saved tokens; if you no longer need them, delete the token files and revoke the tokens through BotFather.
+
+Installing, updating, or removing the package from the shell doesn't change what's loaded in already-running Pi sessions. Run `/reload` in those sessions when you're ready to apply the change.
 
 ## Local tests
 

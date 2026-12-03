@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { basename } from "node:path";
-import { readToken, TOKEN_PATH } from "./src/config.ts";
+import { isBotProfile, readToken, tokenPath } from "./src/config.ts";
 import { exposeStatus } from "./src/interactive.ts";
 import { createLiveSession } from "./src/live.ts";
 import { APPROVE_COMMAND, createObserver } from "./src/observer.ts";
@@ -52,7 +52,7 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
-  function connect(mode: "status" | "last" | "chat", ctx: ExtensionContext) {
+  function connect(mode: "status" | "last" | "chat", ctx: ExtensionContext, profile?: string) {
     if (connection || observing) return ctx.ui.notify("Telegram è già in avvio o connesso. Usa /telegram-off per scollegarlo.", "info");
 
     const controller = new AbortController();
@@ -62,15 +62,16 @@ export default function (pi: ExtensionAPI) {
     let enableMirror: (() => void) | undefined;
     const ui = ctx.ui;
     const status = () => statusReply(ctx);
+    const retryArg = profile ?? (mode === "chat" ? "" : mode);
     if (mode === "last") ui.notify("Con /last il bot potrà leggere l’ultima risposta della sessione, anche precedente al collegamento.", "warning");
     if (mode === "chat") ui.notify("Telegram riceverà i nuovi prompt e risposte del terminale. La chat può usare gli strumenti attivi di Pi e consultare il ramo attivo con /history. Approva solo dalla tua chat privata.", "warning");
     ui.setWidget(WIDGET, ["Telegram: verifica del bot in corso…"]);
     const done = (async () => {
       let token: string;
       try {
-        token = await readToken();
+        token = await readToken(profile);
       } catch {
-        if (!signal.aborted) ui.notify(`Token non valido o non leggibile. Controlla ${TOKEN_PATH} (file personale, permessi 0600).`, "error");
+        if (!signal.aborted) ui.notify(`Token non valido o non leggibile. Controlla ${tokenPath(profile)} (cartella privata, file personale con permessi 0600).`, "error");
         return;
       }
       if (signal.aborted) return;
@@ -97,7 +98,7 @@ export default function (pi: ExtensionAPI) {
           });
           ui.setWidget(WIDGET, [`Telegram: apri @${username} e invia in privato`, `/pair ${observer.code} (entro 5 minuti)`]);
           expiry = setTimeout(() => {
-            ui.notify(`Codice Telegram scaduto. Usa /telegram-on${mode === "chat" ? "" : ` ${mode}`} per riprovare.`, "warning");
+            ui.notify(`Codice Telegram scaduto. Usa /telegram-on${retryArg ? ` ${retryArg}` : ""} per riprovare.`, "warning");
             controller.abort();
           }, Math.max(0, observer.expiresAt - Date.now()));
         },
@@ -152,12 +153,14 @@ export default function (pi: ExtensionAPI) {
   }
 
   pi.registerCommand("telegram-on", {
-    description: "Abilita chat e specchio Telegram per questa sessione Pi (status o last per la sola lettura)",
+    description: "Abilita Telegram con il bot predefinito o un profilo (status o last per la sola lettura)",
     handler: (args, ctx) => {
       if (ctx.mode !== "tui" || shuttingDown) return;
-      const mode = args.trim();
-      if (mode && mode !== "status" && mode !== "last") return ctx.ui.notify("Usa /telegram-on per la chat, /telegram-on status o /telegram-on last per la sola lettura. Non incollare il token in Pi.", "warning");
-      connect(mode || "chat", ctx);
+      const arg = args.trim();
+      if (!arg) return connect("chat", ctx);
+      if (arg === "status" || arg === "last") return connect(arg, ctx);
+      if (isBotProfile(arg)) return connect("chat", ctx, arg);
+      ctx.ui.notify("Usa /telegram-on [nome], /telegram-on status o /telegram-on last. Non incollare il token in Pi.", "warning");
     },
   });
 

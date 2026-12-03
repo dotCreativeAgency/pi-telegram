@@ -5,8 +5,7 @@ import { dirname, join } from "node:path";
 import { after, before, test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 
-const token = "123456789:mock-token_not-real";
-const endpoint = `https://api.telegram.org/bot${token}/`;
+const defaultBot = { token: "123456789:mock-token_not-real", id: 123456789, username: "observer_bot" };
 const oldHome = process.env.HOME;
 const uiKey = "pi-telegram";
 let home: string;
@@ -18,7 +17,7 @@ before(async () => {
   assert.equal(homedir(), home);
   tokenPath = join(home, ".config", "pi-telegram", "token");
   await mkdir(dirname(tokenPath), { recursive: true, mode: 0o700 });
-  await writeFile(tokenPath, token, { mode: 0o600 });
+  await writeFile(tokenPath, defaultBot.token, { mode: 0o600 });
 });
 
 after(async () => {
@@ -33,7 +32,7 @@ type EventHandler = (event: object, ctx: object) => unknown;
 type MessageEntry = ReturnType<typeof entry>;
 type OmittedEntry = { type: "context_edit"; targetId: string; replacement: null };
 
-async function mockPi(t: TestContext, history: (MessageEntry | OmittedEntry)[] = [], otherBranch: MessageEntry[] = []) {
+async function mockPi(t: TestContext, history: (MessageEntry | OmittedEntry)[] = [], otherBranch: MessageEntry[] = [], cwd = "/work/example") {
   const { default: activate } = await import("../index.ts");
   const commands = new Map<string, CommandHandler>();
   const events = new Map<string, EventHandler>();
@@ -53,7 +52,7 @@ async function mockPi(t: TestContext, history: (MessageEntry | OmittedEntry)[] =
   const mutatePi = t.mock.fn();
   const sendUserMessage = t.mock.fn((_text: string, _options: { expandPromptTemplates: boolean }) => {});
   const ctx = {
-    mode: "tui", cwd: "/work/example", model: { provider: "test", id: "model" }, ui,
+    mode: "tui", cwd, model: { provider: "test", id: "model" }, ui,
     isIdle, hasPendingMessages: () => false, sessionManager: { getBranch, getEntries, getEntry, getLeafId }, abort: mutatePi, shutdown: mutatePi,
   };
   const emit = (type: string, fields: object = {}) => {
@@ -121,13 +120,16 @@ const owner = 101;
 const outsider = 202;
 const entry = (message: object) => ({ type: "message", message });
 
-function mockTelegram(t: TestContext, onSend?: (init: RequestInit, reply?: Reply) => Promise<Response> | undefined) {
+type OnSend = (init: RequestInit, reply?: Reply) => Promise<Response> | undefined;
+
+function fakeTelegram(t: TestContext, bot: typeof defaultBot, onSend?: OnSend) {
+  const endpoint = `https://api.telegram.org/bot${bot.token}/`;
   const replies: Reply[] = [];
   const documents: RequestInit["body"][] = [];
   const chatActions: { payload: unknown; signal: AbortSignal }[] = [];
   let nextPoll = Promise.withResolvers<Poll>();
-  const fetch = t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
-    if (url === endpoint + "getMe") return ok({ id: 123456789, is_bot: true, username: "observer_bot" });
+  async function request(url: string, init: RequestInit) {
+    if (url === endpoint + "getMe") return ok({ id: bot.id, is_bot: true, username: bot.username });
     if (url === endpoint + "sendDocument") {
       documents.push(init.body);
       return onSend?.(init) ?? ok({});
@@ -168,15 +170,20 @@ function mockTelegram(t: TestContext, onSend?: (init: RequestInit, reply?: Reply
         fail: status => respond(new Response(null, { status })),
       });
     });
-  });
-  return { fetch, replies, documents, chatActions, nextPoll: () => nextPoll.promise };
+  }
+  return { endpoint, request, replies, documents, chatActions, nextPoll: () => nextPoll.promise };
 }
 
-function pairing(ui: Awaited<ReturnType<typeof mockPi>>["ui"], replies: Reply[]) {
+function mockTelegram(t: TestContext, onSend?: OnSend) {
+  const bot = fakeTelegram(t, defaultBot, onSend);
+  return { ...bot, fetch: t.mock.method(globalThis, "fetch", bot.request) };
+}
+
+function pairing(ui: Awaited<ReturnType<typeof mockPi>>["ui"], replies: Reply[], bot = defaultBot) {
   const widget = () => ui.setWidget.mock.calls.at(-1)?.arguments[1];
   const pairCommand = () => {
     const lines = widget();
-    assert.equal(lines?.[0], "Telegram: apri @observer_bot e invia in privato");
+    assert.equal(lines?.[0], `Telegram: apri @${bot.username} e invia in privato`);
     const pair = lines?.[1].match(/^(\/pair [23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{10}) \(entro 5 minuti\)$/)?.[1];
     assert.ok(pair, "No pairing code shown in the local widget");
     return pair;
@@ -197,7 +204,7 @@ function pairing(ui: Awaited<ReturnType<typeof mockPi>>["ui"], replies: Reply[])
     assert.ok(!text.includes(code));
     const pending = widget()?.join("\n");
     assert.ok(pending, "Expected a pending approval message in the local widget");
-    assert.ok(!pending.includes(code) && !pending.includes(verifier) && !pending.includes(token));
+    assert.ok(!pending.includes(code) && !pending.includes(verifier) && !pending.includes(bot.token));
     return { poll: next, verifier };
   }
   return { widget, pairCommand, assertCleared, requestPair };
@@ -518,6 +525,64 @@ test("Telegram chat and mirror require local approval and deliver only to the pa
   await command("telegram-on");
   await setImmediate();
   assert.equal(fetch.mock.callCount(), fetchCalls);
+});
+
+test("named bot profiles connect independently on the same machine", { timeout: 3000 }, async t => {
+  const profiles = [
+    { name: "codice", token: "123456790:fake-codice", id: 123456790, username: "codice_bot" },
+    { name: "ricerca", token: "123456791:fake-ricerca", id: 123456791, username: "ricerca_bot" },
+  ];
+  const botsDir = join(dirname(tokenPath), "bots");
+  await mkdir(botsDir, { mode: 0o700 });
+  const bots = await Promise.all(profiles.map(async profile => {
+    await writeFile(join(botsDir, profile.name), profile.token, { mode: 0o600 });
+    const pi = await mockPi(t, [], [], `/work/${profile.name}`);
+    const bot = fakeTelegram(t, profile);
+    return { ...pi, ...bot, ...pairing(pi.ui, bot.replies, profile), profile };
+  }));
+  const fetch = t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    const bot = bots.find(bot => url.startsWith(bot.endpoint));
+    return bot ? bot.request(url, init) : new Response(null, { status: 409 });
+  });
+  const [codice, ricerca] = bots;
+
+  await codice.command("telegram-on", "../token");
+  assert.match(codice.ui.notify.mock.calls.at(-1)?.arguments[0] ?? "", /Usa \/telegram-on/);
+  const cleared = Promise.withResolvers<void>();
+  codice.ui.setStatus.mock.mockImplementation((_key, value) => { if (value === undefined) cleared.resolve(); });
+  await codice.command("telegram-on", "missing");
+  await cleared.promise;
+  assert.match(codice.ui.notify.mock.calls.at(-1)?.arguments[0] ?? "", /\/bots\/missing /);
+  assert.equal(fetch.mock.callCount(), 0, "bad profiles must not fetch with the default token");
+
+  const [codicePoll, ricercaPoll] = await Promise.all(bots.map(async bot => {
+    await bot.command("telegram-on", bot.profile.name);
+    const pending = await bot.requestPair(await bot.nextPoll(), bot.pairCommand());
+    await bot.command("telegram-approve", pending.verifier);
+    assert.deepEqual(bot.ui.setStatus.mock.calls.at(-1)?.arguments,
+      [uiKey, `Telegram @${bot.profile.username}: chat completa + specchio`]);
+    return pending.poll;
+  }));
+
+  await codice.command("telegram-on", "ricerca");
+  assert.match(codice.ui.notify.mock.calls.at(-1)?.arguments[0] ?? "", /già in avvio o connesso/);
+  const activeCodice = await codicePoll.deliver(update(owner, "/status"));
+  assert.deepEqual(codice.replies.slice(1), [
+    { chat_id: owner, text: "Progetto: codice\nModello: test/model\nStato: libero" },
+  ]);
+  assert.equal(activeCodice.signal.aborted, false);
+  assert.equal(ricercaPoll.signal.aborted, false);
+  await codice.command("telegram-off");
+  assert.equal(activeCodice.signal.aborted, true);
+  assert.equal(ricercaPoll.signal.aborted, false);
+  codice.assertCleared();
+
+  ricerca.setIdle(false);
+  await ricercaPoll.deliver(update(owner, "/status"));
+  assert.deepEqual(ricerca.replies.slice(1), [
+    { chat_id: owner, text: "Progetto: ricerca\nModello: test/model\nStato: occupato" },
+  ]);
+  assert.equal(codice.replies.length, 2);
 });
 
 test("only a /history request reports that the active branch has no visible text", { timeout: 3000 }, async t => {
