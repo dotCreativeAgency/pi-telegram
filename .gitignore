@@ -1,0 +1,11 @@
+.env
+.env.*
+token
+*.key
+*.pem
+.pi/
+*.jsonl
+*.log
+*.sock
+node_modules/
+coverage/

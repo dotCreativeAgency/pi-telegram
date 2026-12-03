@@ -1,0 +1,5 @@
+**
+!Dockerfile
+!container/
+container/**
+!container/read-only.ts
