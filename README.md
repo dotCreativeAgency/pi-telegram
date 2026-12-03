@@ -1,16 +1,18 @@
 # Pi Telegram
 
-Estensione TypeScript per Pi 1.7.0 e Node.js 22.19+ su Linux. Funziona in una normale sessione interattiva di Pi: Herdr non è necessario. Con `/telegram-on` puoi chattare da Telegram con la sessione Pi già aperta e ricevere nella chat del bot i nuovi prompt del terminale con le relative risposte; se vuoi solo consultare la sessione, usa una [modalità di sola lettura](#sola-lettura-opzionale). Il [servizio opzionale](#4-avvia-e-chiudi-dal-telefono-una-sessione-separata) usa invece un secondo Pi isolato. Ogni modalità si attiva esplicitamente dal terminale.
+**English** · [Italiano](README.it.md)
 
-## 1. Crea un bot dedicato
+A TypeScript extension for Pi 1.7.0 and Node.js 22.19+ on Linux. It works in a regular interactive Pi session; you don't need Herdr. Use `/telegram-on` to chat with your existing Pi session from Telegram and receive new terminal prompts and their replies in the bot chat. If you only want to check in on the session, use a [read-only mode](#read-only-modes-optional). The [optional service](#4-start-and-close-a-separate-session-from-your-phone) runs a second, isolated Pi instance instead. You have to enable each mode explicitly from the terminal.
 
-1. Apri [@BotFather](https://t.me/BotFather), invia `/newbot` e scegli uno username che finisca con `bot`.
-2. Salva il token in un gestore di password. Usa questo bot **solo per Pi Telegram e in una sola sessione Pi alla volta**: il collegamento usa il long polling e ignora gli aggiornamenti rimasti in coda prima dell’avvio.
-3. Apri la chat privata del bot appena creato. Prima del collegamento non risponderà. Non aggiungerlo a un gruppo e non configurare un webhook.
+## 1. Create a dedicated bot
 
-## 2. Installa e salva il token
+1. Open [@BotFather](https://t.me/BotFather), send `/newbot`, and choose a username that ends in `bot`.
+2. Save the token in a password manager. Use this bot **only for Pi Telegram and in one Pi session at a time**. The connection uses long polling and ignores updates that were queued before it started.
+3. Open a private chat with your new bot. It won't respond until it's connected. Don't add it to a group or set up a webhook.
 
-Apri una **shell sul computer dove gira Pi**, non il prompt di Pi. Clona il repository, entra nella cartella e crea il link:
+## 2. Install the extension and save the token
+
+Open a **shell on the machine running Pi**, not the Pi prompt. Clone the repository, enter its directory, and create the symlink:
 
 ```bash
 git clone https://github.com/dotCreativeAgency/pi-telegram.git &&
@@ -19,18 +21,18 @@ mkdir -p "$HOME/.pi/agent/extensions" &&
 ln -sT -- "$PWD" "$HOME/.pi/agent/extensions/pi-telegram"
 ```
 
-Il link fa scoprire l’estensione a Pi, ma non avvia il bot nelle altre sessioni. Se esiste già, verifica dove punta con `readlink "$HOME/.pi/agent/extensions/pi-telegram"`; non sovrascriverlo alla cieca.
+The symlink lets Pi discover the extension, but it doesn't start the bot in other sessions. If the link already exists, check where it points with `readlink "$HOME/.pi/agent/extensions/pi-telegram"`; don't overwrite it without checking.
 
-Sempre **nella shell, non nel prompt di Pi**, esegui il blocco seguente. Quando richiesto, incolla il token e premi Invio: l’input non viene mostrato né salvato nella cronologia dei comandi.
+Still **in the shell, not at the Pi prompt**, run the block below. When prompted, paste the token and press Enter. Your input won't be displayed or saved in your shell history.
 
 ```bash
 bash -c '
   set -eu
   dir="$HOME/.config/pi-telegram"
   install -d -m 700 -- "$dir"
-  IFS= read -rsp "Token ricevuto da BotFather: " token
+  IFS= read -rsp "Token from BotFather: " token
   printf "\n"
-  [[ $token =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] || { echo "Formato del token non valido." >&2; exit 1; }
+  [[ $token =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] || { echo "Invalid token format." >&2; exit 1; }
   tmp=$(mktemp "$dir/token.XXXXXX")
   chmod 0600 -- "$tmp"
   printf "%s\n" "$token" > "$tmp"
@@ -38,81 +40,81 @@ bash -c '
 '
 ```
 
-Il token viene salvato **in chiaro**, fuori dal clone, in `~/.config/pi-telegram/token`. L’estensione richiede un file regolare, di proprietà del tuo utente e con permessi `0600`. Non condividere il token o incollarlo in chat.
+The token is stored **in plain text** outside the cloned repository, in `~/.config/pi-telegram/token`. The extension requires a regular file owned by your user account with permissions `0600`. Don't share the token or paste it into a chat.
 
-## 3. Collega la chat alla sessione Pi interattiva
+## 3. Connect the chat to your interactive Pi session
 
-Dopo l’abbinamento in due passaggi, `/telegram-on` senza argomenti abilita la chat bidirezionale e l’inoltro dei nuovi turni del terminale. I prompt da Telegram usano gli strumenti e i permessi già attivi in Pi.
+Once you complete the two-step pairing process, `/telegram-on` without arguments enables two-way chat and forwards new turns started in the terminal. Prompts from Telegram use the tools and permissions already active in Pi.
 
-> **Attenzione, prima di approvare:** in chat completa i nuovi prompt e le risposte del terminale vengono inoltrati a Telegram. L’abbinamento non invia la cronologia: `/history` la invia solo su richiesta, ma può includere testo precedente al collegamento. Non richiederla se il ramo attivo contiene dati sensibili. I messaggi ricevuti possono restare su Telegram ed essere copiati o inoltrati.
+> **Before you approve:** In full chat mode, new terminal prompts and replies are forwarded to Telegram. Pairing doesn't send your history. `/history` sends it only on request, but it can include text from before you connected. Don't request it if the active branch contains sensitive data. Delivered messages can remain on Telegram and can be copied or forwarded.
 
-1. Torna al terminale di Pi e aspetta che sia libero. Se Telegram è già collegato, esegui `/telegram-off`. Digita **`/reload`**, poi **`/telegram-on`**. Non serve riavviare Pi. Su un VPS puoi usare Herdr o `tmux` per lasciare la sessione in esecuzione dopo aver chiuso SSH. Non usare il servizio locale (broker) contemporaneamente con lo stesso bot.
-2. Pi mostra `/pair <codice>`: 10 caratteri tra lettere e numeri, senza simboli; vanno bene anche le minuscole. Invialo nella **chat privata del tuo bot**, senza il testo «entro 5 minuti».
-3. Il bot risponde con `/telegram-approve <verifica>` (6 cifre). In modalità chat completa, **aspetta che Pi sia libero prima di confermare**. Copia il comando **solo nel terminale Pi, mai su Telegram**, e solo se lo hai ricevuto nella chat privata del tuo bot e hai avviato tu l’abbinamento. Se Pi è occupato, puoi riprovare con lo stesso PIN quando è libero. Completa entrambi i passaggi entro 5 minuti dall’avvio dell’abbinamento. Non serve ripeterli per ogni prompt.
-4. Quando Pi è libero, invia un normale messaggio di testo su Telegram, senza `/ask`. Il prompt appare nel terminale di Pi ma il bot non lo ripete su Telegram: consegna la risposta una sola volta. Se Pi è occupato, i nuovi prompt Telegram non vengono accodati. Si usa il modello già selezionato in Pi: non servono Docker né una chiave OpenCode aggiuntiva.
+1. Return to the Pi terminal and wait until Pi is idle. If Telegram is already connected, run `/telegram-off`. Enter **`/reload`**, then **`/telegram-on`**. You don't need to restart Pi. On a VPS, you can use Herdr or `tmux` to keep the session running after you disconnect from SSH. Don't run the local service (the broker) with the same bot at the same time.
+2. Pi displays `/pair <code>`. The code is 10 letters or digits, with no symbols; lowercase letters work too. Send the command to your bot **in its private chat**, leaving out “entro 5 minuti” (“within five minutes”).
+3. The bot replies with `/telegram-approve <PIN>` (6 digits). In full chat mode, **wait until Pi is idle before approving**. Paste the command **only into the Pi terminal, never into Telegram**, and only if you received it in your bot's private chat and started the pairing yourself. If Pi is busy, you can retry with the same PIN once it's idle. Complete both steps within 5 minutes of starting the pairing process. You don't need to repeat them for every prompt.
+4. When Pi is idle, send a plain text message in Telegram without `/ask`. The prompt appears in the Pi terminal, but the bot doesn't echo it in Telegram: it sends the reply only once. If Pi is busy, new Telegram prompts aren't queued. Pi uses the model you've already selected; you don't need Docker or an additional OpenCode key.
 
-   Se il prompt è ancora in corso dopo una breve attesa, il bot attiva l’indicatore nativo di Telegram «sta scrivendo…». Smette di aggiornarlo alla risposta finale, all’interruzione del turno o alla disconnessione; il client può mostrarlo ancora per qualche istante. Nessuno streaming né messaggio di avanzamento. L’indicatore è disponibile solo in modalità chat completa.
+   If Pi is still working after a short delay, the bot shows Telegram's built-in typing indicator (“sta scrivendo…” in Italian). It stops refreshing the indicator when the final reply is ready, the turn is interrupted, or the connection closes. Your Telegram client may still show it briefly. The bot doesn't stream replies or send progress messages. The indicator is available only in full chat mode.
 
-Per ogni nuovo turno avviato dal terminale il bot inoltra il testo del prompt e quello della risposta finale al termine dell’esecuzione di Pi, senza streaming incrementale. L’inoltro non include i comandi slash della UI di Pi (come `/telegram-approve`), i comandi shell diretti (`!…`), il ragionamento o gli output grezzi degli strumenti. I segreti digitati in un normale prompt non vengono oscurati.
+For each new turn started in the terminal, the bot forwards the prompt text and the final reply once Pi finishes, without streaming partial output. This doesn't include Pi UI slash commands (such as `/telegram-approve`), direct shell commands (`!…`), reasoning, or raw tool output. Secrets typed into a regular prompt aren't redacted.
 
-- **`/status`** mostra progetto, modello e stato della sessione collegata.
-- **`/history`** invia la cronologia del ramo attivo solo nella chat privata approvata, come messaggi di testo numerati («Cronologia Pi (1/n)», «Cronologia Pi (2/n)», …). Ogni messaggio ha al massimo 3900 unità UTF-16; il bot attende un secondo tra un blocco e il successivo, senza mostrare «sta scrivendo…». Include solo il testo di utente e assistente, applica le modifiche al contesto ed esclude il ragionamento e gli output grezzi degli strumenti. Se non c’è testo visibile o la cronologia supera **8 MiB**, invia solo un avviso.
-- **`/stop`** interrompe il lavoro del solo Pi collegato, anche se il prompt è partito dal terminale.
-- **`/telegram-off`**, nel terminale Pi, revoca l’abbinamento e ferma l’inoltro automatico. Non interrompe un turno già avviato né ritira i messaggi già ricevuti su Telegram. Dopo un cambio di sessione o un `/reload` occorre ricollegarsi e confermare di nuovo.
+- **`/status`** shows the connected session's project, model, and status.
+- **`/history`** sends the active branch's history only to the approved private chat, in numbered text messages (“Cronologia Pi (1/n)”, “Cronologia Pi (2/n)”, …; “Pi history”). Each message is limited to 3900 UTF-16 code units. The bot waits one second between chunks without showing the typing indicator. The history includes only user and assistant text, reflects context edits, and excludes reasoning and raw tool output. If there's no visible text or the history exceeds **8 MiB**, the bot sends only a notice.
+- **`/stop`** interrupts work only in the connected Pi session, even if the prompt came from the terminal.
+- **`/telegram-off`**, in the Pi terminal, revokes pairing and stops automatic forwarding. It doesn't interrupt a turn that's already running or retract messages already delivered to Telegram. You'll need to reconnect and approve pairing again after switching sessions or running `/reload`.
 
-Da Telegram non puoi eseguire comandi shell diretti (`!…`) o comandi slash di Pi; le richieste di autorizzazione restano nel terminale. Se un’altra estensione aggiunge messaggi al turno e Pi non può distinguere l’origine della risposta, la risposta non viene inoltrata.
+You can't run direct shell commands (`!…`) or Pi slash commands from Telegram. Permission requests still appear in the terminal. If another extension adds messages to a turn and Pi can't tell where the reply came from, the bot doesn't forward it.
 
-### Sola lettura (opzionale)
+### Read-only modes (optional)
 
-Al punto 1 usa uno dei comandi qui sotto al posto di `/telegram-on`. Per cambiare modalità, scollega con `/telegram-off` e ripeti l’abbinamento. In sola lettura i prompt non vengono inoltrati a Pi; `/help` mostra i comandi disponibili.
+In step 1 above, use one of the following commands instead of `/telegram-on`. To switch modes, disconnect with `/telegram-off` and pair again. Read-only modes don't forward prompts to Pi. Use `/help` to see the available commands.
 
-- **`/telegram-on status`**: abilita solo la consultazione dello stato con `/status` (progetto, modello e stato).
-- **`/telegram-on last`**: aggiunge `/last`, che invia solo il testo dell’ultima risposta completata sul ramo corrente, non il ragionamento o gli output grezzi degli strumenti. Se Pi sta ancora lavorando, riprova dopo.
+- **`/telegram-on status`**: Only lets you check the project, model, and status with `/status`.
+- **`/telegram-on last`**: Also enables `/last`, which sends only the text of the latest completed reply on the current branch, without reasoning or raw tool output. If Pi is still working, try again later.
 
-**Privacy:** `/last` è disponibile solo in modalità `last` e può inviare anche una risposta precedente al collegamento. Non usarlo per sessioni con segreti. Le risposte lunghe sono troncate con un avviso. I messaggi possono essere copiati o inoltrati.
+**Privacy:** `/last` is available only in `last` mode and can send a reply from before you connected. Don't use it with sessions that contain secrets. Long replies are truncated and include a notice. Messages can be copied or forwarded.
 
-## 4. Avvia e chiudi dal telefono una sessione separata
+## 4. Start and close a separate session from your phone
 
-Il servizio usa **lo stesso bot** del collegamento diretto. Non farli girare insieme. Richiede Docker locale accessibile dal tuo utente, accesso attivo a [OpenCode Go](https://opencode.ai/docs/go/) e una chiave API OpenCode. Il worker usa solo OpenCode Go, con modello predefinito `opencode-go/mimo-v2.6-flash` ($0,14 in ingresso e $0,28 in uscita per milione di token a listino). Non serve una chiave OpenAI e non viene riusato il login di Pi. Disattiva **Extra Usage** in OpenCode Go se non vuoi addebiti oltre i limiti inclusi.
+The service uses **the same bot** as the direct connection. Don't run both at once. You'll need a local Docker installation your user account can access, active access to [OpenCode Go](https://opencode.ai/docs/go/), and an OpenCode API key. The worker uses only OpenCode Go and defaults to `opencode-go/mimo-v2.6-flash` (list price: $0.14 per million input tokens and $0.28 per million output tokens). You don't need an OpenAI key, and the worker doesn't reuse your Pi login. Turn off **Extra Usage** in OpenCode Go if you don't want to be charged for usage beyond the included limits.
 
-1. Nel Pi interattivo esegui `/telegram-off`, poi `/reload`. Se vuoi includere quel Pi in `/status`, esegui **`/telegram-observe`**: condivide solo progetto, modello e stato col servizio locale, non `/last` né la cronologia.
-2. In una shell, dalla cartella del progetto, prepara l’immagine Docker:
+1. In interactive Pi, run `/telegram-off`, then `/reload`. If you want `/status` to include that Pi session, run **`/telegram-observe`**. It shares only the project, model, and status with the local service, not `/last` or the history.
+2. In a shell, build the Docker image from the project directory:
 
    ```bash
    docker build -t pi-telegram-worker:1.7.0 .
    ```
 
-3. Dalla stessa shell avvia il servizio. La chiave API OpenCode si inserisce quando richiesta, senza mostrarla o salvarla nella cronologia. Non incollarla in Pi o in Telegram.
+3. Start the service from the same shell. Enter the OpenCode API key when prompted. It won't be displayed or saved in your shell history. Don't paste it into Pi or Telegram.
 
    ```bash
-   bash -c 'IFS= read -rsp "Chiave API OpenCode: " OPENCODE_API_KEY || exit 1; printf "\n"; export OPENCODE_API_KEY; exec node broker.ts'
+   bash -c 'IFS= read -rsp "OpenCode API key: " OPENCODE_API_KEY || exit 1; printf "\n"; export OPENCODE_API_KEY; exec node broker.ts'
    ```
 
-4. Il broker usa lo stesso abbinamento in due passaggi, da completare entro 5 minuti dall’avvio. Invia il `/pair <codice>` mostrato dal **servizio** (10 caratteri tra lettere e numeri, senza simboli; anche minuscole) nella chat privata del tuo bot. Copia `/telegram-approve <verifica>` (6 cifre) **solo nel terminale del servizio, non nel Pi interattivo né su Telegram**, e solo se lo hai ricevuto nella chat privata del tuo bot e hai avviato tu l’abbinamento.
-5. Su Telegram invia **`/new demo`**, aspetta «Worker Telegram pronto», poi prova: «Spiegami come funziona l’abbinamento e quali test lo coprono». **`/status`** mostra separatamente il Pi interattivo e il worker Telegram.
-6. **`/stop`** interrompe il compito del worker ma lascia aperta la sua conversazione. **`/close`** chiude il worker, anche durante un compito: aspetta «Worker Telegram chiuso» per la conferma. La conversazione del worker è in memoria e non è recuperabile dopo `/close`. Per ripartire da zero, invia di nuovo `/new demo`. Nessuno dei due comandi agisce sul Pi interattivo.
+4. The broker uses the same two-step pairing process. Complete it within 5 minutes of starting it. Send the `/pair <code>` command displayed by the **service** to your bot's private chat. The code is 10 letters or digits, with no symbols; lowercase letters work too. Paste `/telegram-approve <PIN>` (6 digits) **only into the service's terminal, not into interactive Pi or Telegram**, and only if you received it in your bot's private chat and started the pairing yourself.
+5. In Telegram, send **`/new demo`** and wait for “Worker Telegram pronto” (“Telegram worker ready”). Then try: “Explain how pairing works and which tests cover it.” **`/status`** lists interactive Pi and the Telegram worker separately.
+6. **`/stop`** interrupts the worker's task but keeps its conversation open. **`/close`** closes the worker even if it's still working. Wait for “Worker Telegram chiuso” (“Telegram worker closed”) to confirm. The worker conversation is held in memory and can't be recovered after `/close`. To start fresh, send `/new demo` again. Neither command affects interactive Pi.
 
-`demo` è una copia temporanea dei sorgenti di `pi-telegram` preparata all’avvio del servizio. Il worker la vede in sola lettura, con i soli strumenti `read`, `grep`, `find` e `ls`, senza accesso alla home, al socket Docker o al token Telegram. Il servizio non riparte dopo un reboot: lascialo in esecuzione (su un VPS puoi usare Herdr o `tmux`) e fermalo con `Ctrl+C` quando hai finito. Per tornare alla modalità diretta, chiudi il servizio e usa `/telegram-off` seguito da `/telegram-on` nel Pi interattivo.
+`demo` is a temporary copy of the `pi-telegram` source code created when the service starts. The worker has read-only access to the copy and can use only `read`, `grep`, `find`, and `ls`. It can't access your home directory, the Docker socket, or the Telegram token. The service doesn't restart after a reboot. Leave it running while you need it (on a VPS, you can use Herdr or `tmux`) and stop it with `Ctrl+C` when you're done. To switch back to direct mode, stop the service and run `/telegram-off` followed by `/telegram-on` in interactive Pi.
 
-**Privacy:** le richieste al worker possono inviare contenuto dei sorgenti a OpenCode Go. MiMo-V2.6-Flash non richiede il consenso all’uso dei dati per l’addestramento (vedi [Privacy di OpenCode Go](https://opencode.ai/docs/go/#privacy)). Le risposte arrivano su Telegram e sono copiabili. Docker non limita l’uscita di rete al solo provider, e gli amministratori Docker possono leggere la chiave del worker. Usa una chiave dedicata.
+**Privacy:** Requests to the worker may send source code to OpenCode Go. MiMo-V2.6-Flash doesn't require you to opt in to having your data used for training (see [OpenCode Go privacy](https://opencode.ai/docs/go/#privacy)). Replies are delivered to Telegram and can be copied. Docker doesn't limit outbound network access to just the provider, and Docker administrators can read the worker's API key. Use a dedicated key.
 
-## Disconnessione, revoca e problemi comuni
+## Disconnecting, revoking access, and troubleshooting
 
-- **Disconnetti:** `/telegram-off` dal terminale. Anche `/reload`, il cambio di sessione e l’uscita da Pi chiudono il collegamento. L’abbinamento è in memoria: per ricollegarti devi confermarlo di nuovo.
-- **Il codice è scaduto:** completa entrambi i passaggi in cinque minuti. Se hai annullato o qualcun altro ha tentato l’abbinamento, usa `/telegram-off` e riavvia.
-- **Bot senza risposta:** controlla il terminale di Pi per errori di token o di rete. Un conflitto di polling indica un webhook o un altro programma/sessione che usa lo stesso bot. Usa un bot dedicato, invece di cambiare il webhook di un altro servizio.
-- **Non vedi «sta scrivendo…»?** Se un normale prompt da Telegram è ancora in corso dopo una breve attesa, controlla il terminale di Pi: con la diagnostica dell’indicatore, Pi segnala una sola volta per cambio di stato se Telegram ha accettato la richiesta (senza garantire che il client mostri l’indicatore) oppure riporta un errore o un codice senza dati sensibili, senza inviare altri messaggi in chat.
-- **Token esposto:** revocalo tramite [@BotFather](https://t.me/BotFather), poi risalvalo con la procedura del punto 2. Non inviare il nuovo token in chat.
-- **Disinstalla:** prima `/telegram-off`, poi dalla shell `unlink "$HOME/.pi/agent/extensions/pi-telegram"` e infine `/reload` in Pi. Se non ti serve più, elimina anche il file token e revoca il token presso BotFather.
+- **Disconnect:** Run `/telegram-off` in the terminal. Running `/reload`, switching sessions, or exiting Pi also closes the connection. Pairing is stored in memory, so you'll need to approve it again to reconnect.
+- **Code expired:** Complete both steps within five minutes. If you canceled or someone else tried to pair, run `/telegram-off` and start pairing again.
+- **Bot not responding:** Check the Pi terminal for token or network errors. A polling conflict means a webhook or another program or session is using the same bot. Use a dedicated bot instead of changing another service's webhook.
+- **No typing indicator?** If a plain text prompt from Telegram is still running after a short delay, check the Pi terminal. The typing indicator diagnostics log once per state change: Pi reports whether Telegram accepted the request (which doesn't guarantee your client will show the indicator) or logs an error or code without sensitive data. No extra messages are sent to the chat.
+- **Token exposed:** Revoke it through [@BotFather](https://t.me/BotFather), then save the replacement using the procedure in section 2. Don't send the new token in a chat.
+- **Uninstall:** Run `/telegram-off` first, then `unlink "$HOME/.pi/agent/extensions/pi-telegram"` in a shell, and finally `/reload` in Pi. If you no longer need the token, delete the token file and revoke the token through BotFather.
 
-## Test locali
+## Local tests
 
 ```bash
 node --test
 ```
 
-I test simulano gli aggiornamenti Telegram e il ciclo di vita della sessione Pi. Non richiedono un token reale.
+The tests simulate Telegram updates and the Pi session lifecycle. They don't require a real token.
 
-## Licenza
+## License
 
 [MIT](LICENSE).
