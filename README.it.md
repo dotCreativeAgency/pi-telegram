@@ -41,20 +41,36 @@ Pi scarica il pacchetto per te. Non devi fare `git clone` né creare un link sim
 cd "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/git/github.com/dotCreativeAgency/pi-telegram"
 ```
 
-Salva il token con lo stesso utente che usa Pi, senza `sudo`:
+In un **terminale privato**, salva il token con lo stesso utente che usa Pi, senza `sudo`:
 
 ```bash
 bash scripts/setup-bot.sh
 ```
 
-Incolla il token **solo quando lo script te lo chiede** e premi Invio. Il token non compare sullo schermo e non finisce nella cronologia della shell. Lo script chiede conferma prima di sostituire un token già salvato. Se hai già quello giusto, puoi saltare questo passaggio.
+Digita o incolla il token **solo quando compare `Telegram bot token:`**, poi premi Invio. Per impostazione predefinita il token è visibile mentre lo digiti o lo incolli, anche se l’eco del terminale (`ECHO`) era disattivata prima di avviare lo script. Bash non salva quello che inserisci a questa richiesta nella **cronologia dei comandi**, ma il token visibile può rimanere nel buffer di scorrimento del terminale o in una registrazione. Non passare mai il token come argomento e non incollarlo in Pi o su Telegram.
+
+Lo script chiede conferma prima di sostituire un token già salvato. Se hai già quello giusto, salta questo passaggio. Per salvare il token di un bot con un nome senza sostituire quello del bot predefinito, aggiungi il nome:
+
+```bash
+bash scripts/setup-bot.sh telegram2
+```
+
+**Preferisci non mostrare il token?** Usa `bash scripts/setup-bot.sh --hide-token` per il bot predefinito o `bash scripts/setup-bot.sh --hide-token telegram2` per quello con un nome. `--show-token` è ancora accettata, ma non serve. Una copia meno recente del repository o del pacchetto installato potrebbe comportarsi diversamente.
+
+#### Permessi di .config
+
+L’errore `.config must not be writable by other users` riguarda la cartella, **non il token**. Per esempio, con i permessi `775` anche il gruppo può scriverci. Lo script te lo segnala prima di chiederti il token. Esegui questo comando **solo se `$HOME/.config` è tua e non la condividi intenzionalmente**:
+
+```bash
+chmod go-w "$HOME/.config"
+```
+
+Così togli al gruppo e agli altri utenti il permesso di scrivere solo su quella cartella, senza cambiare i permessi dei file al suo interno. Non usare `sudo` né `-R`. Poi ripeti il comando di configurazione del tuo bot.
 
 <details>
 <summary>🔐 Dove viene salvato il token?</summary>
 
 Il token del bot predefinito è in `~/.config/pi-telegram/token`. Quelli dei bot con un nome sono in `~/.config/pi-telegram/bots/`. I token sono salvati in chiaro, fuori dal pacchetto, in cartelle private (`0700`) e in file di tua proprietà (`0600`). Su macOS non sono ammessi file dei token o percorsi di configurazione con liste di controllo degli accessi (ACL) estese.
-
-Non mettere mai un token in un messaggio, in una richiesta a Pi o in un comando della shell.
 
 </details>
 
@@ -63,7 +79,7 @@ Non mettere mai un token in un messaggio, in una richiesta a Pi o in un comando 
 > [!IMPORTANT]
 > **La chat completa può usare gli stessi strumenti e permessi di Pi.** Le nuove richieste scritte nel terminale e le relative risposte arrivano su Telegram. Eventuali dati riservati in quei testi non vengono nascosti. I messaggi già consegnati possono essere copiati o inoltrati. Se vuoi solo dare un’occhiata, usa la [modalità di sola lettura](#sola-lettura).
 
-1. 💻 **In Pi:** se hai già un bot collegato, usa `/telegram-off`. Quando Pi è libero, usa `/reload`, poi `/telegram-on`.
+1. 💻 **In Pi:** se in questa sessione hai già un bot collegato, usa `/telegram-off`. Quando Pi è libero, usa `/reload`, poi `/telegram-on` per il bot predefinito oppure `/telegram-on telegram2` se hai salvato quel bot con un nome.
 2. 📱 **Su Telegram:** copia il comando `/pair <codice>` dal terminale di Pi e invialo nella **chat privata** con il bot. Il codice è di 10 caratteri, tra lettere e cifre; vanno bene anche le minuscole. Non copiare la nota sul tempo a disposizione.
 3. 💻 **Di nuovo in Pi:** il bot risponde con `/telegram-approve <PIN>`. Incollalo **solo nel terminale di Pi**, non su Telegram, e solo se hai avviato tu l’abbinamento e hai ricevuto il PIN nella chat privata con il tuo bot. Hai **5 minuti** da quando compare il codice per inviarlo e confermare il PIN. Se Pi è occupato, aspetta che sia libero e riprova con lo stesso PIN di sei cifre prima che scada.
 
@@ -75,11 +91,20 @@ Fatto! Ora puoi scrivere su Telegram, per esempio: **«A che punto eravamo?»** 
 | --- | --- | --- |
 | 📱 Telegram | `/help` | Mostra cosa può fare il bot. |
 | 📱 Telegram | `/status` | Mostra il progetto, il modello e se Pi è occupato. |
+| 📱 Telegram | `/model` | Tocca un fornitore, scegli il modello e regola il thinking. |
+| 📱 Telegram | `/thinking` | Apri i livelli di ragionamento del modello attivo. |
+| 📱 Telegram | `/model <provider/id>` | Cambia modello scrivendo il suo nome completo, senza pulsanti. |
 | 📱 Telegram | `/history` | Invia il testo del ramo che hai aperto in Pi, in messaggi numerati. |
 | 📱 Telegram | `/stop` | Interrompe il lavoro del Pi collegato, anche se la richiesta è partita dal terminale. |
 | 💻 Pi | `/telegram-off` | Scollega il bot e ferma l’inoltro. Non interrompe il lavoro in corso e non cancella i messaggi già inviati. |
 
-**Pi è occupato?** I messaggi di Telegram non vengono messi in coda. Aspetta che Pi sia libero e rimanda il messaggio. Se una richiesta richiede un po’ di tempo, su Telegram potresti vedere «sta scrivendo…». Il bot manda solo la risposta finale, non il testo man mano che Pi lo scrive. Il modello resta quello che hai scelto in Pi. Da Telegram non puoi eseguire comandi diretti della shell (`!…`) o comandi di Pi che iniziano con `/`. Le richieste di autorizzazione restano nel terminale.
+**Pi è occupato?** I messaggi di Telegram non vengono messi in coda. Aspetta che Pi sia libero e rimanda il messaggio. Se una richiesta richiede un po’ di tempo, su Telegram potresti vedere «sta scrivendo…». Il bot manda solo la risposta finale, non il testo man mano che Pi lo scrive. Da Telegram non puoi eseguire comandi diretti della shell (`!…`) o comandi di Pi che iniziano con `/`. Le richieste di autorizzazione restano nel terminale.
+
+**Tre tocchi: fornitore → modello → thinking.** Invia `/model` e scegli tra i fornitori e i modelli disponibili nella sessione Pi. Dopo il cambio, lo stesso pannello ti propone i livelli di ragionamento del modello. Il ✓ indica la scelta attiva. Se il modello non supporta il ragionamento, vedrai solo `off`. Vuoi cambiare solo il thinking? Tocca **🧠 Thinking** nel menu o invia `/thinking`.
+
+I pulsanti funzionano solo nella chat privata già abbinata e in modalità chat completa. Se il menu è scaduto o ne hai aperto un altro, invia di nuovo il comando. Per cambiare modello o thinking, aspetta che Pi sia libero. Prima di scrivere di nuovo, anche dal terminale, aspetta che il pannello mostri la nuova scelta.
+
+**Stessa conversazione:** modello e thinking cambiano anche nel terminale collegato, ma non per le nuove sessioni Pi. Scollegare il bot non annulla un cambio di modello già in corso. Se cambi fornitore, la prossima richiesta può inviargli anche il contesto della conversazione in corso.
 
 **Vuoi continuare dal telefono?** Lascia Pi in esecuzione. Se ti colleghi via SSH, Herdr o `tmux` possono tenerlo aperto anche dopo che ti sei disconnesso. Se chiudi Pi, cambi sessione o usi `/reload`, il bot si scollega. Per ricollegarlo, ripeti l’abbinamento.
 
@@ -157,6 +182,7 @@ Nessuno di questi comandi interrompe il Pi interattivo. Lascia il broker in esec
 
 | Problema | Cosa fare |
 | --- | --- |
+| 🔒 Lo script si ferma prima di chiedere il token | Se l’errore cita `.config`, controlla [i permessi della cartella](#permessi-di-config). |
 | ⏰ Il codice è scaduto | Usa `/telegram-off`, poi ricomincia l’abbinamento. Fai lo stesso se qualcun altro ha tentato di abbinare il bot. |
 | 🔇 Il bot non risponde | Controlla se nel terminale di Pi ci sono errori di token o di rete. Un conflitto di polling di solito vuol dire che il bot ha un webhook o che lo sta usando un’altra app o sessione. Usa un bot dedicato e non modificare il webhook di un altro servizio. |
 | 💭 Non vedi «sta scrivendo…» | Compare solo per i messaggi normali inviati da Telegram in chat completa. Se Pi risponde in fretta, può non fare in tempo a comparire. Pi segnala se Telegram ha accettato la richiesta di mostrare l’indicatore, ma non tutte le app di Telegram lo mostrano. |

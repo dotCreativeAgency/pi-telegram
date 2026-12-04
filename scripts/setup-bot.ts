@@ -6,36 +6,65 @@ import {
 import { isAbsolute } from "node:path";
 import { checkDarwinAcl, isBotProfile } from "../src/config.ts";
 
-function ensureDir(path: string, privateDir: boolean) {
+function checkDir(path: string, privateDir: boolean, create: boolean) {
   let stat = lstatSync(path, { throwIfNoEntry: false });
   if (!stat) {
+    if (!create) return;
     mkdirSync(path, { mode: 0o700 });
     stat = lstatSync(path);
   }
   if (!stat.isDirectory()) throw new Error("Configuration path must be a real directory.");
   if (stat.uid !== process.getuid?.()) throw new Error("Configuration directory must belong to this user.");
-  if (privateDir ? (stat.mode & 0o7777) !== 0o700 : (stat.mode & 0o022) !== 0) {
-    throw new Error(privateDir ? "Bot configuration directory must have mode 0700." : ".config must not be writable by other users.");
+  if (privateDir && (stat.mode & 0o7777) !== 0o700) {
+    throw new Error("Bot configuration directory must have mode 0700.");
+  }
+  if (!privateDir && (stat.mode & 0o022) !== 0) {
+    throw new Error('.config must not be writable by other users. Run: chmod go-w "$HOME/.config"');
   }
   checkDarwinAcl(path);
+  return stat;
 }
 
 function setup(args: string[]) {
-  const [name] = args;
-  if (args.length > 1) throw new Error("Usage: bash scripts/setup-bot.sh [name]");
+  const hideToken = args[0] === "--hide-token";
+  const [name, ...extra] = hideToken || args[0] === "--show-token" ? args.slice(1) : args;
+  if (extra.length) throw new Error("Usage: bash scripts/setup-bot.sh [--show-token|--hide-token] [name]");
   if (name !== undefined && !isBotProfile(name)) throw new Error("Invalid bot name.");
   const home = process.env.HOME;
   if (!home || !isAbsolute(home) || !statSync(home, { throwIfNoEntry: false })?.isDirectory()) {
     throw new Error("HOME must be an existing absolute directory.");
   }
 
-  // Bash reads one hidden line. Only the private stdout pipe carries the token back.
+  const config = `${home}/.config`;
+  const root = `${config}/pi-telegram`;
+  const dir = name === undefined ? root : `${root}/bots`;
+  const file = `./${name ?? "token"}`;
+  const path = `${dir}/${name ?? "token"}`;
+  function checkDirs(create: boolean) {
+    if (!checkDir(config, false, create)) return;
+    const rootStat = checkDir(root, true, create);
+    if (!rootStat || name === undefined) return rootStat;
+    return checkDir(dir, true, create);
+  }
+  checkDirs(false);
+
+  // Only the private stdout pipe carries the token back to Node.
   const { status, stdout: token } = childProcess.spawnSync("/bin/bash", ["-c", `
     set +ax
     unset bot_token
-    IFS= read -rsp 'Telegram bot token: ' bot_token
+    ${hideToken ? "" : `
+    if [[ -t 0 ]]; then
+      tty_state=$(stty -g) || exit 1
+      trap 'stty "$tty_state" || exit 1' EXIT
+      trap 'exit 129' HUP
+      trap 'exit 130' INT
+      trap 'exit 143' TERM
+      stty echo || exit 1
+      builtin printf '%s\\n' 'Warning: The token is visible as you type or paste. Use --hide-token for privacy.' >&2
+    fi`}
+    IFS= read -r${hideToken ? "s" : ""}p 'Telegram bot token: ' bot_token
     result=$?
-    [[ ! -t 0 ]] || printf '\\n' >&2
+    ${hideToken ? "[[ ! -t 0 ]] || printf '\\n' >&2" : ""}
     (( result == 0 )) || exit 1
     builtin printf '%s' "$bot_token"
   `], { encoding: "utf8", stdio: ["inherit", "pipe", "inherit"] });
@@ -45,14 +74,7 @@ function setup(args: string[]) {
   }
 
   process.umask(0o077);
-  const config = `${home}/.config`;
-  const root = `${config}/pi-telegram`;
-  const dir = name === undefined ? root : `${root}/bots`;
-  const file = `./${name ?? "token"}`;
-  const path = `${dir}/${name ?? "token"}`;
-  ensureDir(config, false);
-  ensureDir(root, true);
-  if (name !== undefined) ensureDir(dir, true);
+  checkDirs(true);
   process.chdir(dir);
   const existing = lstatSync(file, { throwIfNoEntry: false });
   if (existing) {
@@ -63,6 +85,13 @@ function setup(args: string[]) {
       "IFS= read -r answer && [[ $answer == [yY] || $answer == [yY][eE][sS] ]]",
     ], { stdio: "inherit" });
     if (answer.status !== 0) throw new Error("Not overwritten.");
+  }
+
+  // The directory may have changed while awaiting confirmation; writes use the pinned cwd.
+  const currentDir = checkDirs(false);
+  const cwd = statSync(".");
+  if (!currentDir || currentDir.dev !== cwd.dev || currentDir.ino !== cwd.ino) {
+    throw new Error("Bot configuration directory changed; token not saved.");
   }
 
   // Defer termination during synchronous publication so the finally block can remove the temp file.

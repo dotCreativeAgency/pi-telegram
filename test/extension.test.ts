@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { registerHooks } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test, type TestContext } from "node:test";
@@ -31,17 +32,61 @@ type EventHandler = (event: object, ctx: object) => unknown;
 
 type MessageEntry = ReturnType<typeof entry>;
 type OmittedEntry = { type: "context_edit"; targetId: string; replacement: null };
+type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+type Model = { provider: string; id: string; reasoning?: boolean; thinkingLevelMap?: Partial<Record<ThinkingLevel, string | null>> };
+
+function getSupportedThinkingLevels(model: Model): ThinkingLevel[] {
+  if (!model.reasoning) return ["off"];
+  return (["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const).filter(level => {
+    const mapped = model.thinkingLevelMap?.[level];
+    return mapped !== null && (level !== "xhigh" && level !== "max" || mapped !== undefined);
+  });
+}
 
 async function mockPi(t: TestContext, history: (MessageEntry | OmittedEntry)[] = [], otherBranch: MessageEntry[] = [], cwd = "/work/example") {
-  const { default: activate } = await import("../index.ts");
+  const liveUrl = new URL("../src/live.ts", import.meta.url).href;
+  const hook = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === "@earendil-works/pi-ai/models" && context.parentURL === liveUrl) {
+        return { shortCircuit: true, url: `data:text/javascript,${encodeURIComponent(`export ${getSupportedThinkingLevels}`)}` };
+      }
+      return next(specifier, context);
+    },
+  });
+  const { default: activate } = await import("../index.ts").finally(() => hook.deregister());
   const commands = new Map<string, CommandHandler>();
   const events = new Map<string, EventHandler>();
+  let editorText = "";
   const ui = {
     notify: t.mock.fn((_message: string, _level: string) => {}),
     setWidget: t.mock.fn((_key: string, _lines?: string[]) => {}),
     setStatus: t.mock.fn((_key: string, _value?: string) => {}),
+    getEditorText: () => editorText,
+    setEditorText: (text: string) => { editorText = text; },
   };
   let idle = true;
+  let pendingMessages = false;
+  let model: Model = { provider: "test", id: "model", reasoning: false };
+  let thinking: ThinkingLevel = "off";
+  const getThinkingLevel = () => thinking;
+  const setThinkingLevel = t.mock.fn((level: ThinkingLevel) => {
+    const levels = getSupportedThinkingLevels(model);
+    thinking = levels.includes(level) ? level : levels[0];
+  });
+  const setActiveModel = (next: Model) => {
+    model = next;
+    const levels = getSupportedThinkingLevels(next);
+    thinking = levels.includes("medium") ? "medium" : levels[0];
+  };
+  const models = [model];
+  const scopedModels: { model: Model }[] = [];
+  const getAvailable = t.mock.fn(() => models);
+  const authorizeModel = t.mock.fn(async (_next: Model) => true);
+  const setModel = t.mock.fn(async (next: Model) => {
+    if (!await authorizeModel(next)) return false;
+    setActiveModel(next);
+    return true;
+  });
   const branch = history.map((item, index) => ({ ...item, id: String(index) }));
   const offBranch = otherBranch.map((item, index) => ({ ...item, id: `other-${index}` }));
   const getBranch = t.mock.fn(() => branch);
@@ -52,8 +97,8 @@ async function mockPi(t: TestContext, history: (MessageEntry | OmittedEntry)[] =
   const mutatePi = t.mock.fn();
   const sendUserMessage = t.mock.fn((_text: string, _options: { expandPromptTemplates: boolean }) => {});
   const ctx = {
-    mode: "tui", cwd, model: { provider: "test", id: "model" }, ui,
-    isIdle, hasPendingMessages: () => false, sessionManager: { getBranch, getEntries, getEntry, getLeafId }, abort: mutatePi, shutdown: mutatePi,
+    mode: "tui", cwd, get model() { return model; }, ui, modelRegistry: { getAvailable }, scopedModels,
+    isIdle, hasPendingMessages: () => pendingMessages, sessionManager: { getBranch, getEntries, getEntry, getLeafId }, abort: mutatePi, shutdown: mutatePi,
   };
   const emit = (type: string, fields: object = {}) => {
     const handler = events.get(type);
@@ -63,7 +108,7 @@ async function mockPi(t: TestContext, history: (MessageEntry | OmittedEntry)[] =
   activate({
     registerCommand: (name: string, { handler }: { handler: CommandHandler }) => commands.set(name, handler),
     on: (name: string, handler: EventHandler) => events.set(name, handler),
-    sendUserMessage, sendMessage: mutatePi, appendEntry: mutatePi,
+    sendUserMessage, sendMessage: mutatePi, appendEntry: mutatePi, setModel, getThinkingLevel, setThinkingLevel,
   } as unknown as Parameters<typeof activate>[0]);
   const shutdown = async () => { await emit("session_shutdown"); };
   t.after(shutdown);
@@ -71,7 +116,7 @@ async function mockPi(t: TestContext, history: (MessageEntry | OmittedEntry)[] =
   function command(name: string, args = "", mode = "tui") {
     const handler = commands.get(name);
     assert.ok(handler, `Missing local command: ${name}`);
-    return handler(args, { ...ctx, mode });
+    return handler(args, mode === ctx.mode ? ctx : { ...ctx, mode });
   }
   function persist(message: object) {
     const id = String(branch.length);
@@ -97,7 +142,11 @@ async function mockPi(t: TestContext, history: (MessageEntry | OmittedEntry)[] =
     idle = true;
     return messageEntryId;
   }
-  return { command, shutdown, ui, getBranch, getEntry, startTurn, startTerminal, finishTurn, isIdle, mutatePi, sendUserMessage, emit, setIdle: (value: boolean) => { idle = value; } };
+  return {
+    command, shutdown, ui, getBranch, getEntry, startTurn, startTerminal, finishTurn, isIdle, mutatePi, sendUserMessage, emit,
+    setIdle: (value: boolean) => { idle = value; }, setPendingMessages: (value: boolean) => { pendingMessages = value; },
+    ctx, models, scopedModels, getAvailable, authorizeModel, setModel, setActiveModel, getThinkingLevel, setThinkingLevel,
+  };
 }
 
 let updateId = 0;
@@ -108,23 +157,47 @@ function update(chatId: number, text: string, type = "private") {
   };
 }
 
+function callback(chatId: number, messageId: number, data: string, userId = chatId, bot = defaultBot) {
+  return {
+    update_id: ++updateId,
+    callback_query: {
+      id: `query-${updateId}`, from: { id: userId, is_bot: false }, data,
+      message: { date: 1, message_id: messageId, chat: { id: chatId, type: "private" }, from: { id: bot.id, is_bot: true } },
+    },
+  };
+}
+
 type Poll = {
   signal: AbortSignal;
-  deliver: (...updates: ReturnType<typeof update>[]) => Promise<Poll>;
+  deliver: (...updates: (ReturnType<typeof update> | ReturnType<typeof callback>)[]) => Promise<Poll>;
   fail: (status: number) => void;
 };
 const ok = (result: unknown) => Response.json({ ok: true, result });
 
 type Reply = { chat_id: number; text: string };
+type Button = { text: string; callback_data: string };
+type MenuReply = Reply & { message_id: number; buttons: Button[]; edit: boolean };
+
+function tap(menu: MenuReply | undefined, label: string, chat = menu?.chat_id, user = chat) {
+  assert.ok(menu && chat);
+  const button = menu.buttons.find(({ text }) => text === label);
+  assert.ok(button, `Expected ${label} in ${menu.buttons.map(({ text }) => text).join(", ")}`);
+  return callback(chat, menu.message_id, button.callback_data, user);
+}
 const owner = 101;
 const outsider = 202;
 const entry = (message: object) => ({ type: "message", message });
+const modelTarget = { provider: "router", id: "vendor/new-model" };
+const modelCommand = `/model ${modelTarget.provider}/${modelTarget.id}`;
 
 type OnSend = (init: RequestInit, reply?: Reply) => Promise<Response> | undefined;
 
 function fakeTelegram(t: TestContext, bot: typeof defaultBot, onSend?: OnSend) {
   const endpoint = `https://api.telegram.org/bot${bot.token}/`;
   const replies: Reply[] = [];
+  const menus: MenuReply[] = [];
+  const acknowledgements: string[] = [];
+  let messageId = 0;
   const documents: RequestInit["body"][] = [];
   const chatActions: { payload: unknown; signal: AbortSignal }[] = [];
   let nextPoll = Promise.withResolvers<Poll>();
@@ -135,10 +208,19 @@ function fakeTelegram(t: TestContext, bot: typeof defaultBot, onSend?: OnSend) {
       return onSend?.(init) ?? ok({});
     }
     const body = JSON.parse(String(init.body));
-    if (url === endpoint + "sendMessage") {
+    if (url === endpoint + "sendMessage" || url === endpoint + "editMessageText") {
+      const edit = url.endsWith("/editMessageText");
+      const id = edit ? body.message_id : ++messageId;
       const reply = { chat_id: body.chat_id, text: body.text };
-      replies.push(reply);
-      return onSend?.(init, reply) ?? ok({});
+      const keyboard = body.reply_markup?.inline_keyboard as Button[][] | undefined;
+      if (keyboard) menus.push({ ...reply, message_id: id, buttons: keyboard.flat(), edit });
+      if (!edit) replies.push(reply);
+      else assert.ok(menus.some(menu => !menu.edit && menu.message_id === id && menu.chat_id === body.chat_id));
+      return onSend?.(init, reply) ?? ok({ message_id: id });
+    }
+    if (url === endpoint + "answerCallbackQuery") {
+      acknowledgements.push(body.callback_query_id);
+      return ok(true);
     }
     if (url === endpoint + "sendChatAction") {
       chatActions.push({ payload: body, signal: init.signal! });
@@ -171,7 +253,7 @@ function fakeTelegram(t: TestContext, bot: typeof defaultBot, onSend?: OnSend) {
       });
     });
   }
-  return { endpoint, request, replies, documents, chatActions, nextPoll: () => nextPoll.promise };
+  return { endpoint, request, replies, menus, acknowledgements, documents, chatActions, nextPoll: () => nextPoll.promise };
 }
 
 function mockTelegram(t: TestContext, onSend?: OnSend) {
@@ -192,13 +274,13 @@ function pairing(ui: Awaited<ReturnType<typeof mockPi>>["ui"], replies: Reply[],
     assert.deepEqual(ui.setWidget.mock.calls.at(-1)?.arguments, [uiKey, undefined]);
     assert.deepEqual(ui.setStatus.mock.calls.at(-1)?.arguments, [uiKey, undefined]);
   };
-  async function requestPair(poll: Poll, pair: string) {
+  async function requestPair(poll: Poll, pair: string, chat = owner) {
     const start = replies.length;
     const code = pair.slice("/pair ".length);
-    const next = await poll.deliver(update(owner, `  /pair  ${code.toLowerCase()}  `));
+    const next = await poll.deliver(update(chat, `  /pair  ${code.toLowerCase()}  `));
     assert.equal(replies.length, start + 1);
     const { chat_id, text } = replies[start];
-    assert.equal(chat_id, owner);
+    assert.equal(chat_id, chat);
     const verifier = text.match(/^Per confermare, digita nel terminale Pi: \/telegram-approve ([1-9][0-9]{5})\nPoi invia \/status qui\.$/)?.[1];
     assert.ok(verifier, "Expected the bot's local approval instructions");
     assert.ok(!text.includes(code));
@@ -213,7 +295,7 @@ function pairing(ui: Awaited<ReturnType<typeof mockPi>>["ui"], replies: Reply[],
 test("Telegram is opt-in and read-only, with session-local pairing and cancellable polling", { timeout: 3000 }, async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { fetch, replies, documents, chatActions, nextPoll } = mockTelegram(t);
-  const { command, shutdown, ui, getBranch, isIdle, mutatePi, sendUserMessage, setIdle, startTerminal, finishTurn } = await mockPi(t, [
+  const { command, shutdown, ui, getBranch, isIdle, mutatePi, sendUserMessage, setIdle, startTerminal, finishTurn, getAvailable, setModel } = await mockPi(t, [
     entry({ role: "assistant", stopReason: "stop", content: [
       { type: "thinking", thinking: "private reasoning" }, { type: "text", text: "Visible answer" },
       { type: "toolCall", name: "read", arguments: { path: "private arguments" } },
@@ -256,7 +338,8 @@ test("Telegram is opt-in and read-only, with session-local pairing and cancellab
   assert.deepEqual(ui.setStatus.mock.calls.at(-1)?.arguments, [uiKey, "Telegram @observer_bot: sola lettura"]);
 
   poll = await poll.deliver(update(outsider, "/status"), update(outsider, "/last"),
-    update(owner, "/history"), update(owner, "/stop"), update(owner, "run this prompt"));
+    update(owner, "/history"), update(owner, "/stop"), update(owner, "run this prompt"),
+    update(owner, "/model"), update(owner, modelCommand));
   assert.equal(replies.length, 1);
   assert.deepEqual(documents, []);
   assert.equal(isIdle.mock.callCount(), 0);
@@ -302,7 +385,10 @@ test("Telegram is opt-in and read-only, with session-local pairing and cancellab
   await startTerminal("Terminal prompt in status mode");
   await finishTurn("Answer in status mode");
   poll = await reconnected.poll.deliver(update(owner, "/status"), update(owner, "/last"),
-    update(owner, "/history"), update(owner, "/stop"), update(owner, "run this prompt"));
+    update(owner, "/history"), update(owner, "/stop"), update(owner, "run this prompt"),
+    update(owner, "/model"), update(owner, modelCommand));
+  assert.equal(getAvailable.mock.callCount(), 0);
+  assert.equal(setModel.mock.callCount(), 0);
   assert.deepEqual(replies.slice(5), [
     { chat_id: owner, text: "Progetto: example\nModello: test/model\nStato: libero" },
     { chat_id: owner, text: "La condivisione delle risposte non è attiva." },
@@ -525,6 +611,490 @@ test("Telegram chat and mirror require local approval and deliver only to the pa
   await command("telegram-on");
   await setImmediate();
   assert.equal(fetch.mock.callCount(), fetchCalls);
+});
+
+test("/model lists scoped available IDs and switches the next live prompt without exposing auth errors", { timeout: 3000 }, async t => {
+  const { replies, menus, documents, nextPoll } = mockTelegram(t);
+  const { command, ui, ctx, models, scopedModels, getAvailable, authorizeModel, setModel, sendUserMessage } = await mockPi(t);
+  const outOfScope = { provider: "other", id: "outside" };
+  models.push(modelTarget, outOfScope, { provider: "router/vendor", id: "new-model" });
+  scopedModels.push({ model: { ...modelTarget } }, { model: { provider: "test", id: "unavailable" } });
+  const { pairCommand, requestPair } = pairing(ui, replies);
+  await command("telegram-on");
+  const pair = await requestPair(await nextPoll(), pairCommand());
+  let poll = await pair.poll.deliver(update(owner, "/model"), update(owner, modelCommand));
+  assert.equal(replies.length, 1);
+  await command("telegram-approve", pair.verifier);
+  poll = await poll.deliver(update(outsider, "/model"), update(outsider, modelCommand), update(owner, modelCommand, "group"));
+  assert.equal(replies.length, 1);
+  assert.equal(getAvailable.mock.callCount(), 0);
+  assert.equal(setModel.mock.callCount(), 0);
+
+  poll = await poll.deliver(update(owner, "/help"), update(owner, "/model"), update(owner, "/model other/outside"),
+    update(owner, "/model test/unavailable"), update(owner, "/model Router/vendor/new-model"),
+    update(owner, "/model private-untrusted-input"));
+  assert.match(replies[1].text, /\/model \[provider\/id\]/);
+  assert.equal(replies[2].text, "Modello attivo: test/model\nRagionamento: off\n\nScegli un provider\nPagina 1/1\nUso: /model <provider/id>");
+  assert.deepEqual(menus[0].buttons.map(({ text }) => text), ["router"]);
+  const unavailable = "Modello non disponibile. Consulta /model.\nUso: /model <provider/id>";
+  assert.deepEqual(replies.slice(3).map(reply => reply.text), Array(4).fill(unavailable));
+  assert.equal(setModel.mock.callCount(), 0);
+  assert.deepEqual(documents, []);
+
+  authorizeModel.mock.mockImplementationOnce(async () => false);
+  authorizeModel.mock.mockImplementationOnce(async () => { throw new Error("private provider credential"); }, 1);
+  const failed = "Non è stato possibile cambiare il modello di Pi.";
+  poll = await poll.deliver(update(owner, modelCommand));
+  assert.deepEqual(replies.at(-1), { chat_id: owner, text: failed });
+  poll = await poll.deliver(update(owner, modelCommand));
+  assert.deepEqual(replies.at(-1), { chat_id: owner, text: failed });
+  assert.equal(ctx.model.id, "model");
+
+  poll = await poll.deliver(update(owner, `  ${modelCommand}  `));
+  assert.equal(setModel.mock.calls[2].arguments[0], modelTarget, "pass the registry model, not the scope copy");
+  assert.deepEqual(replies.at(-1), { chat_id: owner, text: "Modello della sessione: router/vendor/new-model." });
+  assert.deepEqual(ui.notify.mock.calls.at(-1)?.arguments, ["Modello della sessione cambiato da Telegram.", "info"]);
+  poll = await poll.deliver(update(owner, "/status"), update(owner, modelCommand));
+  assert.match(replies.at(-2)?.text ?? "", /Modello: router\/vendor\/new-model/);
+  assert.equal(replies.at(-1)?.text, "Il modello richiesto è già attivo.");
+  assert.equal(setModel.mock.callCount(), 3);
+  assert.equal(sendUserMessage.mock.callCount(), 0);
+
+  let promptModel: Model | undefined;
+  sendUserMessage.mock.mockImplementation(() => { promptModel = ctx.model; });
+  await poll.deliver(update(owner, "Next live prompt"));
+  assert.equal(sendUserMessage.mock.callCount(), 1);
+  assert.equal(promptModel, modelTarget);
+});
+
+test("/model paginates large catalogues and never offers ambiguous IDs", { timeout: 3000 }, async t => {
+  const { replies, menus, documents, nextPoll } = mockTelegram(t);
+  const { command, ui, models, setModel } = await mockPi(t);
+  const { pairCommand, requestPair } = pairing(ui, replies);
+  models.push({ provider: "ambiguous", id: "provider/model" }, { provider: "ambiguous/provider", id: "model" });
+  for (let i = 0; i < 200; i++) models.push({ provider: "catalogue", id: `model-${String(i).padStart(3, "0")}` });
+  for (let i = 0; i < 8; i++) models.push({ provider: `custom-${i}`, id: "model" });
+  await command("telegram-on");
+  const pair = await requestPair(await nextPoll(), pairCommand());
+  await command("telegram-approve", pair.verifier);
+  let poll = await pair.poll.deliver(update(owner, "/model ambiguous/provider/model"), update(owner, "/model"));
+  assert.match(replies[1].text, /^Modello non disponibile/);
+  const root = menus.at(-1)!;
+  assert.equal(root.edit, false);
+  assert.ok(root.buttons.every(({ text }) => !text.includes("ambiguous")));
+  poll = await poll.deliver(tap(root, "Successiva ›"));
+  let last = menus.at(-1)!;
+  assert.match(last.text, /Pagina 2\/2/);
+  assert.deepEqual(last.buttons.map(({ text }) => text), ["custom-7", "✓ test", "‹ Precedente", "🧠 Thinking"]);
+  poll = await poll.deliver(tap(last, "‹ Precedente"));
+  poll = await poll.deliver(tap(menus.at(-1), "catalogue"));
+  last = menus.at(-1)!;
+  assert.match(last.text, /Pagina 1\/25/);
+  assert.equal(last.buttons[0].text, "model-000");
+  poll = await poll.deliver(tap(last, "Successiva ›"));
+  last = menus.at(-1)!;
+  assert.match(last.text, /Pagina 2\/25/);
+  assert.equal(last.buttons[0].text, "model-008");
+  poll = await poll.deliver(tap(last, "model-008"));
+  assert.equal(setModel.mock.calls[0].arguments[0].id, "model-008");
+  poll = await poll.deliver(tap(menus.at(-1), "‹ Modelli"));
+  last = menus.at(-1)!;
+  assert.match(last.text, /Pagina 2\/25/);
+  assert.equal(last.buttons[0].text, "✓ model-008");
+  await poll.deliver(tap(last, "‹ Precedente"));
+  assert.equal(menus.at(-1)?.buttons[0].text, "model-000");
+  assert.ok(menus.slice(1).every(menu => menu.edit && menu.message_id === root.message_id));
+  assert.deepEqual(documents, []);
+});
+
+test("approved owner navigates providers, selects a model and applies its supported thinking levels", { timeout: 3000 }, async t => {
+  const { replies, menus, acknowledgements, nextPoll } = mockTelegram(t);
+  const { command, ui, ctx, models, getAvailable, setModel, getThinkingLevel, setThinkingLevel, sendUserMessage, mutatePi } = await mockPi(t);
+  const upgraded: Model = { ...modelTarget, reasoning: true, thinkingLevelMap: { minimal: null, xhigh: "extra", max: "maximum" } };
+  models.push(upgraded);
+  const { pairCommand, requestPair } = pairing(ui, replies);
+  await command("telegram-on");
+  const pair = await requestPair(await nextPoll(), pairCommand());
+  const unapproved = callback(owner, 1, "unapproved-token");
+  let poll = await pair.poll.deliver(unapproved, update(owner, "/thinking"));
+  assert.deepEqual(acknowledgements, [unapproved.callback_query.id]);
+  assert.equal(getAvailable.mock.callCount(), 0);
+  assert.equal(replies.length, 1);
+  await command("telegram-approve", pair.verifier);
+
+  poll = await poll.deliver(update(owner, "/model"));
+  const root = menus.at(-1)!;
+  assert.match(root.text, /Modello attivo: test\/model\nRagionamento: off/);
+  assert.deepEqual(root.buttons.map(({ text }) => text), ["router", "✓ test", "🧠 Thinking"]);
+  const calls = getAvailable.mock.callCount();
+  const wrongChat = tap(root, "router", outsider);
+  const wrongUser = tap(root, "router", owner, outsider);
+  poll = await poll.deliver(wrongChat, wrongUser);
+  assert.equal(getAvailable.mock.callCount(), calls, "neither a different paired identity nor forged owner query reaches live");
+  assert.deepEqual(acknowledgements, [unapproved.callback_query.id, wrongChat.callback_query.id]);
+  assert.equal(menus.length, 1);
+  assert.equal(replies.length, 2);
+
+  poll = await poll.deliver(tap(root, "🧠 Thinking"));
+  assert.deepEqual(menus.at(-1)?.buttons.map(({ text }) => text), ["✓ off", "‹ Provider"]);
+  poll = await poll.deliver(tap(menus.at(-1), "‹ Provider"));
+  poll = await poll.deliver(tap(menus.at(-1), "router"));
+  poll = await poll.deliver(tap(menus.at(-1), "vendor/new-model"));
+  assert.equal(ctx.model, upgraded);
+  assert.equal(setModel.mock.callCount(), 1);
+  let last = menus.at(-1)!;
+  assert.match(last.text, /Modello attivo: router\/vendor\/new-model\nRagionamento: medium/);
+  assert.deepEqual(last.buttons.map(({ text }) => text), ["off", "low", "✓ medium", "high", "xhigh", "max", "‹ Modelli"]);
+  poll = await poll.deliver(tap(last, "xhigh"));
+  last = menus.at(-1)!;
+  assert.equal(getThinkingLevel(), "xhigh");
+  assert.ok(last.buttons.some(({ text }) => text === "✓ xhigh"));
+  poll = await poll.deliver(tap(last, "‹ Modelli"));
+  assert.equal(menus.at(-1)?.buttons[0].text, "✓ vendor/new-model");
+  poll = await poll.deliver(tap(menus.at(-1), "‹ Provider"));
+  assert.equal(menus.at(-1)?.buttons[0].text, "✓ router");
+  poll = await poll.deliver(tap(menus.at(-1), "test"));
+  poll = await poll.deliver(tap(menus.at(-1), "model"));
+  assert.equal(getThinkingLevel(), "off");
+  assert.deepEqual(menus.at(-1)?.buttons.map(({ text }) => text), ["✓ off", "‹ Modelli"]);
+  assert.ok(menus.slice(1).every(menu => menu.edit && menu.message_id === root.message_id));
+
+  poll = await poll.deliver(update(owner, "/thinking"));
+  last = menus.at(-1)!;
+  assert.equal(last.edit, false);
+  assert.notEqual(last.message_id, root.message_id);
+  assert.deepEqual(last.buttons.map(({ text }) => text), ["✓ off", "‹ Provider"]);
+  await poll.deliver(tap(last, "✓ off"));
+  assert.deepEqual(setThinkingLevel.mock.calls.map(call => call.arguments), [["xhigh"]]);
+  const tokens = menus.flatMap(({ buttons }) => buttons.map(({ callback_data }) => callback_data));
+  assert.equal(new Set(tokens).size, tokens.length);
+  assert.ok(tokens.every(token => Buffer.byteLength(token) <= 64 && /^[a-f0-9-]{36}$/.test(token)));
+  assert.equal(sendUserMessage.mock.callCount(), 0);
+  assert.equal(mutatePi.mock.callCount(), 0);
+  assert.equal(ctx.sessionManager.getBranch().length, 0);
+});
+
+test("menu actions recheck live scope, model and capabilities, and reject replaced, expired or reset menus", { timeout: 3000 }, async t => {
+  const { replies, menus, nextPoll } = mockTelegram(t);
+  const { command, ui, models, scopedModels, setModel, setActiveModel, setPendingMessages, setThinkingLevel, emit } = await mockPi(t);
+  const initial = models[0];
+  const upgraded: Model = { ...modelTarget, reasoning: true, thinkingLevelMap: { xhigh: "extra" } };
+  models.push(upgraded);
+  const { pairCommand, requestPair } = pairing(ui, replies);
+  await command("telegram-on");
+  const pair = await requestPair(await nextPoll(), pairCommand());
+  await command("telegram-approve", pair.verifier);
+  let poll = pair.poll;
+  const latest = () => menus.at(-1)!;
+  const stale = () => assert.equal(replies.at(-1)?.text, "Menu non più valido. Usa /model o /thinking.");
+  async function press(label: string, menu = latest()) { poll = await poll.deliver(tap(menu, label)); }
+  async function open(command: string) { poll = await poll.deliver(update(owner, command)); }
+
+  await open("/model");
+  await press("router");
+  scopedModels.push({ model: initial });
+  await press("vendor/new-model");
+  stale();
+  scopedModels.length = 0;
+  await open("/model");
+  await press("router");
+  models.pop();
+  await press("vendor/new-model");
+  stale();
+  assert.equal(setModel.mock.callCount(), 0);
+  models.push(upgraded);
+
+  setActiveModel(upgraded);
+  await open("/thinking");
+  const original = latest();
+  await open("/thinking");
+  await press("xhigh", original);
+  stale();
+  setPendingMessages(true);
+  await press("xhigh");
+  assert.equal(replies.at(-1)?.text, "Pi è occupato. Riprova quando ha finito.");
+  setPendingMessages(false);
+  setActiveModel(initial);
+  await press("xhigh");
+  stale();
+
+  setActiveModel(upgraded);
+  await open("/thinking");
+  models[1] = { ...upgraded, thinkingLevelMap: { xhigh: null } };
+  await press("xhigh");
+  stale();
+  assert.equal(setThinkingLevel.mock.callCount(), 0);
+  models[1] = upgraded;
+
+  let now = performance.now();
+  t.mock.method(performance, "now", () => now);
+  await open("/thinking");
+  now += 5 * 60_000;
+  await press("xhigh");
+  stale();
+  await open("/thinking");
+  emit("session_tree");
+  await press("xhigh");
+  stale();
+  assert.equal(setThinkingLevel.mock.callCount(), 0);
+});
+
+test("slash-prefixed terminal preflight blocks both Telegram settings mutations without mirroring", { timeout: 3000 }, async t => {
+  const { replies, menus, nextPoll } = mockTelegram(t);
+  const { command, ui, models, setActiveModel, setModel, setThinkingLevel, emit, startTurn, finishTurn } = await mockPi(t);
+  const reasoning = { ...modelTarget, reasoning: true };
+  models.push(reasoning);
+  setActiveModel(reasoning);
+  const { pairCommand, requestPair } = pairing(ui, replies);
+  await command("telegram-on");
+  const pair = await requestPair(await nextPoll(), pairCommand());
+  await command("telegram-approve", pair.verifier);
+  let poll = await pair.poll.deliver(update(owner, "/thinking"));
+  const thinking = menus.at(-1)!;
+  const busy = { chat_id: owner, text: "Pi è occupato. Riprova quando ha finito." };
+  const before = replies.length;
+
+  emit("input", { source: "interactive", text: "/skill:example" });
+  poll = await poll.deliver(update(owner, "/model test/model"), tap(thinking, "high"));
+  assert.deepEqual(replies.slice(before), [busy, busy]);
+  assert.equal(setModel.mock.callCount(), 0);
+  assert.equal(setThinkingLevel.mock.callCount(), 0);
+
+  await startTurn("Expanded skill prompt");
+  await finishTurn("Skill answer");
+  await setImmediate();
+  assert.equal(replies.length, before + 2, "the skill prompt is not eligible for mirroring");
+  poll = await poll.deliver(tap(thinking, "high"));
+  assert.equal(setThinkingLevel.mock.callCount(), 1, "the guard clears after the run");
+
+  let now = performance.now();
+  t.mock.method(performance, "now", () => now);
+  emit("input", { source: "interactive", text: "/custom-prompt" });
+  now += 24_999;
+  poll = await poll.deliver(update(owner, "/model test/model"));
+  assert.deepEqual(replies.at(-1), busy);
+  now++;
+  await poll.deliver(update(owner, "/model test/model"));
+  assert.equal(setModel.mock.callCount(), 1, "unstarted preflight stops blocking after 25 seconds");
+});
+
+test("an asynchronous selection blocks new menus and drops replies after revocation", { timeout: 3000 }, async t => {
+  const { replies, menus, acknowledgements, nextPoll } = mockTelegram(t);
+  const { command, ui, ctx, models, authorizeModel, getAvailable, setModel, setThinkingLevel } = await mockPi(t);
+  models.push(modelTarget);
+  const { pairCommand, requestPair } = pairing(ui, replies);
+  await command("telegram-on");
+  const pair = await requestPair(await nextPoll(), pairCommand());
+  await command("telegram-approve", pair.verifier);
+  let poll = await pair.poll.deliver(update(owner, "/model"));
+  poll = await poll.deliver(tap(menus.at(-1), "router"));
+  authorizeModel.mock.mockImplementationOnce(async () => { throw new Error("private provider credential"); });
+  poll = await poll.deliver(tap(menus.at(-1), "vendor/new-model"));
+  assert.deepEqual(replies.at(-1), { chat_id: owner, text: "Non è stato possibile cambiare il modello di Pi." });
+
+  poll = await poll.deliver(update(owner, "/model"));
+  poll = await poll.deliver(tap(menus.at(-1), "router"));
+  const auth = Promise.withResolvers<boolean>();
+  authorizeModel.mock.mockImplementationOnce(() => auth.promise);
+  const selecting = menus.at(-1)!;
+  poll = await poll.deliver(tap(selecting, "vendor/new-model"));
+  const before = replies.length;
+  poll = await poll.deliver(update(owner, "/model"), update(owner, "/thinking"), update(owner, "/model test/model"));
+  const busy = { chat_id: owner, text: "Pi è occupato. Riprova quando ha finito." };
+  assert.deepEqual(replies.slice(before), [busy, busy, busy]);
+  assert.equal(menus.at(-1), selecting);
+  assert.equal(setModel.mock.callCount(), 2);
+  auth.resolve(true);
+  await setImmediate();
+  assert.equal(ctx.model, modelTarget);
+  assert.equal(replies.length, before + 3);
+  const applied = menus.at(-1)!;
+  assert.equal(applied.edit, true);
+  assert.equal(applied.message_id, selecting.message_id);
+  assert.match(applied.text, /Modello attivo: router\/vendor\/new-model/);
+  poll = await poll.deliver(tap(applied, "‹ Modelli"));
+  poll = await poll.deliver(tap(menus.at(-1), "‹ Provider"));
+  assert.ok(menus.at(-1)?.buttons.some(({ text }) => text === "✓ router"));
+
+  poll = await poll.deliver(tap(menus.at(-1), "test"));
+  const revoked = menus.at(-1)!;
+  const revokeAuth = Promise.withResolvers<boolean>();
+  authorizeModel.mock.mockImplementationOnce(() => revokeAuth.promise);
+  poll = await poll.deliver(tap(revoked, "model"));
+  assert.equal(setModel.mock.callCount(), 3);
+  await command("telegram-off");
+  revokeAuth.resolve(true);
+  await setImmediate();
+  assert.equal(replies.length, before + 3);
+  assert.equal(menus.at(-1), revoked);
+
+  await command("telegram-on", "status");
+  const readOnly = await requestPair(await nextPoll(), pairCommand());
+  await command("telegram-approve", readOnly.verifier);
+  const reads = getAvailable.mock.callCount();
+  const answers = acknowledgements.length;
+  await readOnly.poll.deliver(tap(revoked, "‹ Provider"), update(owner, "/thinking"), update(owner, "/model"));
+  assert.equal(getAvailable.mock.callCount(), reads);
+  assert.equal(acknowledgements.length, answers);
+  assert.equal(menus.at(-1), revoked);
+
+  await command("telegram-off");
+  await command("telegram-on");
+  const reconnected = await requestPair(await nextPoll(), pairCommand());
+  const count = replies.length;
+  poll = await reconnected.poll.deliver(tap(revoked, "‹ Provider"));
+  assert.equal(replies.length, count);
+  await command("telegram-approve", reconnected.verifier);
+  await poll.deliver(tap(revoked, "‹ Provider"));
+  assert.equal(replies.at(-1)?.text, "Menu non più valido. Usa /model o /thinking.");
+  assert.equal(menus.at(-1), revoked);
+  assert.equal(getAvailable.mock.callCount(), reads);
+  assert.equal(setModel.mock.callCount(), 3);
+  assert.equal(setThinkingLevel.mock.callCount(), 0);
+});
+
+test("successful settings changes fall back to one plain confirmation after a failed edit or render", { timeout: 3000 }, async t => {
+  let nextEdit: Promise<Response> | undefined;
+  const { replies, menus, nextPoll } = mockTelegram(t, init => {
+    if (!("message_id" in JSON.parse(String(init.body)))) return;
+    const response = nextEdit;
+    nextEdit = undefined;
+    return response;
+  });
+  const failed = () => Response.json({ ok: false, error_code: 400 }, { status: 400 });
+  const { command, ui, ctx, models, authorizeModel, getAvailable, getThinkingLevel } = await mockPi(t);
+  const initial = models[0];
+  const reasoning = { ...modelTarget, reasoning: true };
+  models.push(reasoning);
+  const { pairCommand, requestPair } = pairing(ui, replies);
+  await command("telegram-on");
+  const pair = await requestPair(await nextPoll(), pairCommand());
+  await command("telegram-approve", pair.verifier);
+  let poll = pair.poll;
+  async function openModels(provider: string) {
+    poll = await poll.deliver(update(owner, "/model"));
+    poll = await poll.deliver(tap(menus.at(-1), provider));
+  }
+
+  await openModels("router");
+  const edit = Promise.withResolvers<Response>();
+  nextEdit = edit.promise;
+  let before = menus.length;
+  poll = await poll.deliver(tap(menus.at(-1), "vendor/new-model"));
+  assert.equal(ctx.model, reasoning);
+  assert.equal(menus.length, before + 1);
+  const replyCount = replies.length;
+  poll = await poll.deliver(update(owner, "/thinking"));
+  edit.resolve(failed());
+  await setImmediate();
+  assert.equal(menus.length, before + 2, "one failed edit and only the explicitly requested new menu");
+  const newer = menus.at(-1)!;
+  assert.equal(newer.edit, false);
+  assert.deepEqual(replies.slice(replyCount), [
+    { chat_id: owner, text: newer.text },
+    { chat_id: owner, text: "Modello della sessione: router/vendor/new-model." },
+  ]);
+
+  nextEdit = Promise.resolve(failed());
+  before = menus.length;
+  poll = await poll.deliver(tap(newer, "high"));
+  assert.equal(getThinkingLevel(), "high", "the failed model edit did not invalidate the newer menu");
+  assert.equal(menus.length, before + 1);
+  assert.deepEqual(replies.slice(replyCount + 2), [{ chat_id: owner, text: "Livello di ragionamento: high." }]);
+
+  await openModels("test");
+  const auth = Promise.withResolvers<boolean>();
+  authorizeModel.mock.mockImplementationOnce(() => auth.promise);
+  before = menus.length;
+  poll = await poll.deliver(tap(menus.at(-1), "model"));
+  const beforeRender = replies.length;
+  getAvailable.mock.mockImplementationOnce(() => { throw new Error("catalogue refresh failed"); });
+  auth.resolve(true);
+  await setImmediate();
+  assert.equal(ctx.model, initial);
+  assert.equal(menus.length, before, "no new keyboard after a rendering failure");
+  assert.deepEqual(replies.slice(beforeRender), [{ chat_id: owner, text: "Modello della sessione: test/model." }]);
+
+  await openModels("router");
+  const revokedEdit = Promise.withResolvers<Response>();
+  nextEdit = revokedEdit.promise;
+  before = menus.length;
+  poll = await poll.deliver(tap(menus.at(-1), "vendor/new-model"));
+  assert.equal(ctx.model, reasoning);
+  assert.equal(menus.length, before + 1, "the edit was in flight at revocation");
+  const beforeRevoke = replies.length;
+  await command("telegram-off");
+  revokedEdit.resolve(failed());
+  await setImmediate();
+  assert.equal(replies.length, beforeRevoke, "no fallback message after revocation");
+  assert.equal(menus.length, before + 1);
+});
+
+test("/model is single-flight, preserves a terminal draft, and drops replies after revocation", { timeout: 3000 }, async t => {
+  const { replies, nextPoll } = mockTelegram(t);
+  const { command, ui, models, setIdle, setPendingMessages, sendUserMessage, authorizeModel, setModel, emit, ctx, startTurn, startTerminal, finishTurn } = await mockPi(t);
+  models.push(modelTarget);
+  const { pairCommand, requestPair } = pairing(ui, replies);
+  await command("telegram-on");
+  const pair = await requestPair(await nextPoll(), pairCommand());
+  await command("telegram-approve", pair.verifier);
+  let poll = pair.poll;
+  const busy = { chat_id: owner, text: "Pi è occupato. Riprova quando ha finito." };
+
+  setIdle(false);
+  poll = await poll.deliver(update(owner, modelCommand));
+  setIdle(true);
+  setPendingMessages(true);
+  poll = await poll.deliver(update(owner, modelCommand));
+  setPendingMessages(false);
+  poll = await poll.deliver(update(owner, "A Telegram turn in preflight"), update(owner, modelCommand));
+  assert.deepEqual(replies.slice(1), [busy, busy, busy]);
+  assert.equal(setModel.mock.callCount(), 0);
+  assert.equal(sendUserMessage.mock.callCount(), 1);
+  poll = await poll.deliver(update(owner, "/stop"));
+
+  const terminalPrompt = "Preparing a terminal turn";
+  emit("input", { source: "interactive", text: terminalPrompt });
+  poll = await poll.deliver(update(owner, modelCommand));
+  assert.deepEqual(replies.at(-1), busy);
+  assert.equal(setModel.mock.callCount(), 0);
+  await startTurn(terminalPrompt);
+  await finishTurn("Done");
+  await setImmediate();
+
+  const auth = Promise.withResolvers<boolean>();
+  authorizeModel.mock.mockImplementationOnce(() => auth.promise);
+  const before = replies.length;
+  poll = await poll.deliver(update(owner, modelCommand), update(owner, "/model test/model"), update(owner, "A second prompt"));
+  assert.equal(setModel.mock.callCount(), 1);
+  assert.equal(sendUserMessage.mock.callCount(), 1);
+  assert.deepEqual(replies.slice(before), [busy, busy]);
+  poll = await poll.deliver(update(owner, "/stop"));
+  assert.equal(replies.at(-1)?.text, "Cambio di modello in corso. Non si può interrompere.");
+  ui.setEditorText("draft typed during preflight");
+  assert.deepEqual(emit("input", { source: "interactive", text: "A local prompt" }), { action: "handled" });
+  assert.equal(ui.getEditorText(), "A local prompt\n\ndraft typed during preflight");
+
+  await command("telegram-off");
+  assert.equal(poll.signal.aborted, true);
+  await command("telegram-on");
+  const reconnected = await requestPair(await nextPoll(), pairCommand(), outsider);
+  await command("telegram-approve", reconnected.verifier);
+  const afterRevoke = replies.length;
+  poll = await reconnected.poll.deliver(update(owner, modelCommand), update(owner, "/model"), update(outsider, modelCommand));
+  assert.deepEqual(replies.slice(afterRevoke), [{ ...busy, chat_id: outsider }]);
+  assert.equal(setModel.mock.callCount(), 1, "disconnect cannot release an unsettled setter");
+
+  auth.resolve(true);
+  await setImmediate();
+  assert.equal(ctx.model, modelTarget, "Pi can still apply the change after disconnect");
+  assert.equal(replies.length, afterRevoke + 1, "no completion sent to either chat");
+  await startTerminal(ui.getEditorText());
+  await finishTurn("Answer after changing model");
+  await poll.deliver(update(outsider, "/model test/model"));
+  assert.equal(setModel.mock.callCount(), 2);
+  assert.equal(replies.at(-1)?.chat_id, outsider);
+  assert.match(replies.at(-1)?.text ?? "", /Modello della sessione: test\/model/);
 });
 
 test("named bot profiles connect independently on the same machine", { timeout: 3000 }, async t => {

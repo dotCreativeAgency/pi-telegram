@@ -115,6 +115,9 @@ export default function (pi: ExtensionAPI) {
           }
           return reply;
         },
+        onCallback: mode === "chat" ? (query, send) => {
+          if (observer?.isPaired(query)) return live.handleCallback(query.data, ctx, send, signal);
+        } : undefined,
         onTypingResult(result) {
           if (result === lastTypingResult) return;
           lastTypingResult = result;

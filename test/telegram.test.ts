@@ -16,6 +16,10 @@ const message = (fields: object = {}) => ({
   message_id: 7, date: Math.floor(Date.now() / 1000), chat, from: user, text: "hello", ...fields,
 });
 const update = (id: number, fields?: object) => ({ update_id: id, message: message(fields) });
+const callbackUpdate = (id: number, fields: object = {}) => ({
+  update_id: id,
+  callback_query: { id: `query-${id}`, from: user, message: message({ from: bot, edit_date: 123 }), data: "next", ...fields },
+});
 
 type Step = Response | ((signal: AbortSignal) => Response | Promise<Response>);
 
@@ -67,7 +71,7 @@ test("drops the backlog, advances past ignored updates, and replies only to the 
     ok([
       update(50, { text: "backlog replay" }),
       { update_id: 100, edited_message: message() },
-      ...ignored,
+      ...ignored, callbackUpdate(99),
       update(51), update(51, { text: "duplicate" }), update(2 ** 53), update(71.5),
       { ...update(72), update_id: "72" },
     ]),
@@ -113,6 +117,115 @@ test("drops the backlog, advances past ignored updates, and replies only to the 
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
 const waitForAbort = (signal: AbortSignal) => new Promise<never>((_resolve, reject) => {
   signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+});
+
+const menu = { text: "Models", keyboard: [[{ text: "Next", callback_data: "next" }]] };
+const menuBody = { chat_id: user.id, text: menu.text, link_preview_options: { is_disabled: true },
+  reply_markup: { inline_keyboard: menu.keyboard } };
+
+test("acknowledges and edits a private bot callback once without waiting for the acknowledgement", { timeout: 1000 }, async t => {
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const ack = Promise.withResolvers<Response>();
+  const data = "é".repeat(32);
+  const callback = callbackUpdate(4, { data });
+  const calls = mockFetch(t, ok(bot), ok([callbackUpdate(3)]), ok([callbackUpdate(3), callback, callback]),
+    () => ack.promise, waitForAbort, ok({}));
+  const queries: unknown[] = [];
+  const retries: string[] = [];
+  const done = runTelegram(token, {
+    ...options(controller), onReady: () => {}, onRetry: retry => retries.push(retry),
+    onCallback(query) {
+      queries.push({ ...query });
+      query.chatId++;
+      return menu;
+    },
+  });
+  await flush();
+  const allowed_updates = ["message", "callback_query"];
+  assert.deepEqual(queries, [{ chatId: user.id, userId: user.id, data }]);
+  assert.deepEqual(calls.map(call => call.url.slice(call.url.lastIndexOf("/") + 1)),
+    ["getMe", "getUpdates", "getUpdates", "answerCallbackQuery", "getUpdates", "editMessageText"]);
+  assert.deepEqual(calls.map(call => call.body), [
+    {},
+    { offset: -1, limit: 1, timeout: 0, allowed_updates },
+    { offset: 4, timeout: 25, allowed_updates },
+    { callback_query_id: "query-4" },
+    { offset: 5, timeout: 25, allowed_updates },
+    { ...menuBody, message_id: 7 },
+  ]);
+  ack.resolve(fail(429));
+  await flush();
+  assert.deepEqual(retries, []);
+  assert.equal(calls.length, 6);
+  controller.abort();
+  await done;
+});
+
+test("ignores malformed and non-private callbacks without acknowledging or dispatching them", { timeout: 1000 }, async t => {
+  const controller = new AbortController();
+  const blocked = [
+    { id: "" }, { id: 1 }, { from: undefined }, { from: { id: user.id } }, { from: { ...user, is_bot: true } },
+    { from: { ...user, id: user.id + 1 } }, { from: { ...user, id: String(user.id) } },
+    { message: undefined, inline_message_id: "inline" }, { inline_message_id: "inline" }, { game_short_name: "game" },
+    { message: message({ from: bot, chat: { ...chat, type: "group" } }) },
+    { message: message({ from: bot, chat: { ...chat, id: -10, type: "supergroup" } }) },
+    { message: message({ from: bot, chat: { ...chat, id: String(user.id) } }) },
+    { message: message({ from: bot, chat: { ...chat, id: 2 ** 53 } }), from: { ...user, id: 2 ** 53 } },
+    { message: message({ from: bot, date: 0 }) }, { message: message({ from: bot, date: undefined }) },
+    { message: message({ from: bot, message_id: 0 }) }, { message: message({ from: bot, message_id: "7" }) },
+    { message: message() }, { message: message({ from: undefined }) },
+    { message: message({ from: { ...bot, is_bot: false } }) },
+    { message: message({ from: { ...bot, id: bot.id + 1 } }) },
+    { message: message({ from: bot, via_bot: bot }) }, { message: message({ from: bot, forward_date: 1 }) },
+    { message: message({ from: bot, sender_chat: chat }) }, { message: message({ from: bot, message_thread_id: 1 }) },
+    { message: message({ from: bot, business_connection_id: "business" }) },
+    { data: "" }, { data: 1 }, { data: "\uD800" }, { data: "x".repeat(65) }, { data: "é".repeat(33) },
+  ].map((fields, i) => callbackUpdate(i + 1, fields));
+  const calls = mockFetch(t, ok(bot), ok([]), ok(blocked), () => {
+    controller.abort();
+    return ok([]);
+  });
+  await runTelegram(token, {
+    ...options(controller), onReady: () => {}, onCallback: () => assert.fail("unexpected onCallback"),
+  });
+  assert.equal(calls.length, 4);
+  assert.ok(calls[3].url.endsWith("/getUpdates"));
+  assert.deepEqual(calls[3].body, { offset: blocked.length + 1, timeout: 25, allowed_updates: ["message", "callback_query"] });
+});
+
+test("sends message keyboards normally, never replaces a failed edit, and sends callback strings as new messages", { timeout: 1000 }, async t => {
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const sent = Promise.withResolvers<void>();
+  const retries: string[] = [];
+  const calls = mockFetch(t, ok(bot), ok([]), ok([update(1), callbackUpdate(2)]), fail(503),
+    waitForAbort, ok({}), fail(503), () => { sent.resolve(); return ok({}); });
+  let edited: Promise<void> | undefined;
+  let invalid: Promise<void> | undefined;
+  const done = runTelegram(token, {
+    ...options(controller), onReady: () => {}, onRetry: retry => retries.push(retry),
+    onMessage(_message, send) {
+      invalid = assert.rejects(send({ text: "invalid", keyboard: [[{ text: "Next", callback_data: "é".repeat(33) }]] }),
+        sanitized("Invalid Telegram keyboard reply"));
+      return menu;
+    },
+    onCallback(_query, send) {
+      edited = assert.rejects(send(menu), sanitized("Telegram could not edit the keyboard reply"));
+      return "Model status";
+    },
+  });
+  await sent.promise;
+  assert.ok(edited && invalid);
+  await Promise.all([edited, invalid]);
+  assert.deepEqual(retries, []);
+  assert.deepEqual(calls.slice(5).map(call => [call.url.slice(call.url.lastIndexOf("/") + 1), call.body]), [
+    ["sendMessage", menuBody],
+    ["editMessageText", { ...menuBody, message_id: 7 }],
+    ["sendMessage", { chat_id: user.id, text: "Model status", link_preview_options: { is_disabled: true } }],
+  ]);
+  controller.abort();
+  await done;
 });
 
 test("typing is opt-in, delayed, refreshed in the originating chat, and canceled with the turn", { timeout: 1000 }, async t => {

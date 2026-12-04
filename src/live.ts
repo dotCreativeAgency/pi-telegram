@@ -1,16 +1,66 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import timers from 'node:timers/promises';
+import { getSupportedThinkingLevels } from '@earendil-works/pi-ai/models';
 import type { ContextEditEntry, ExtensionAPI, ExtensionContext, SessionEntry } from '@earendil-works/pi-coding-agent';
 import { capReply } from './observer.ts';
-import type { SendTelegramReply, StartTelegramTyping, TelegramReply } from './telegram.ts';
+import type { SendTelegramReply, StartTelegramTyping, TelegramKeyboardReply, TelegramReply } from './telegram.ts';
 
 const PREFLIGHT_TIMEOUT = 25_000;
 const WIRE_PREFIX = '\u2063pi-telegram:';
 const MAX_DOCUMENT_BYTES = 8 * 1024 * 1024;
 const MAX_REPLY_LENGTH = 3900;
-const help = 'Chat con questa sessione Pi: invia un messaggio di testo quando Pi è libero.\n/status — Stato di Pi\n/history — Cronologia testuale del ramo attivo\n/stop — Interrompe il lavoro in corso in Pi';
+const MENU_TTL = 5 * 60_000;
+const PAGE_SIZE = 8;
+const help = 'Chat con questa sessione Pi: invia un messaggio di testo quando Pi è libero.\n/status — Stato di Pi\n/history — Cronologia testuale del ramo attivo\n/model [provider/id] — Mostra o cambia il modello della sessione\n/thinking — Scegli il livello di ragionamento\n/stop — Interrompe il lavoro in corso in Pi';
 const unconfirmed = 'Non è stato possibile confermare la richiesta a Pi.';
+const busy = 'Pi è occupato. Riprova quando ha finito.';
+const modelUsage = 'Uso: /model <provider/id>';
+const modelFailed = 'Non è stato possibile cambiare il modello di Pi.';
+const menuFailed = 'Non è stato possibile leggere i modelli o il livello di ragionamento di Pi.';
+const staleMenu = 'Menu non più valido. Usa /model o /thinking.';
+
+type Model = NonNullable<ExtensionContext['model']>;
+type ThinkingLevel = ReturnType<typeof getSupportedThinkingLevels>[number];
+const modelRef = ({ provider, id }: Model) => `${provider}/${id}`;
+const modelKey = ({ provider, id }: Model) => `${provider}\0${id}`;
+
+type Catalogue = Map<string, Model | undefined>;
+function availableModels(ctx: ExtensionContext): Catalogue {
+  const scope = new Set(ctx.scopedModels.map(({ model }) => modelKey(model)));
+  const models: Catalogue = new Map();
+  for (const model of ctx.modelRegistry.getAvailable()) {
+    if (scope.size && !scope.has(modelKey(model))) continue;
+    const ref = modelRef(model);
+    // A slash can be part of an ID. Do not select ambiguous references.
+    models.set(ref, models.has(ref) ? undefined : model);
+  }
+  return models;
+}
+
+type ProviderPage = { type: 'providers'; page: number };
+type ModelPage = { type: 'models'; provider: string; page: number; back: ProviderPage };
+type ThinkingPage = { type: 'thinking'; back: ModelPage | ProviderPage };
+type MenuView = ProviderPage | ModelPage | ThinkingPage;
+type MenuAction = MenuView
+  | { type: 'selectModel'; ref: string; back: ModelPage }
+  | { type: 'selectThinking'; key: string; level: ThinkingLevel; view: ThinkingPage };
+type Menu = { expiresAt: number; actions: Map<string, MenuAction> };
+const providers: ProviderPage = { type: 'providers', page: 0 };
+
+function eligibleCurrent(model: Model, models: Catalogue): Model | undefined {
+  const eligible = models.get(modelRef(model));
+  return eligible && modelKey(eligible) === modelKey(model) ? eligible : undefined;
+}
+
+function thinkingLevels(model: Model, models: Catalogue): ThinkingLevel[] {
+  const eligible = eligibleCurrent(model, models);
+  if (!eligible) return [];
+  const levels = getSupportedThinkingLevels(model);
+  if (eligible === model) return levels;
+  const availableLevels = getSupportedThinkingLevels(eligible);
+  return levels.filter(level => availableLevels.includes(level));
+}
 
 type ReplyTarget = { send: SendTelegramReply; signal: AbortSignal };
 
@@ -93,6 +143,9 @@ export function createLiveSession(pi: ExtensionAPI) {
   let resetController = new AbortController();
   let historyExport: AbortSignal | undefined;
   let pending: Pending | undefined;
+  let changingModel = false;
+  let terminalPreflightUntil = 0;
+  let menu: Menu | undefined;
   let mirror: ReplyTarget | undefined;
   let submittedMirror: { target: ReplyTarget; text: string; scope: Pending | undefined } | undefined;
   let mirrorRun: {
@@ -154,8 +207,13 @@ export function createLiveSession(pi: ExtensionAPI) {
       ? text.toWellFormed() : { filename: 'conversazione-pi.txt', text });
   }
 
-  pi.on('session_tree', clearMirrorState);
-  pi.on('session_start', clearMirrorState);
+  function clearSessionViews(): void {
+    clearMirrorState();
+    menu = undefined;
+  }
+
+  pi.on('session_tree', clearSessionViews);
+  pi.on('session_start', clearSessionViews);
 
   function finish(current: Pending, reply?: TelegramReply): void {
     if (pending !== current) return;
@@ -184,6 +242,17 @@ export function createLiveSession(pi: ExtensionAPI) {
   }
 
   pi.on('input', ({ source, text, streamingBehavior }, ctx) => {
+    if (source === 'interactive' && changingModel) {
+      // Pi clears the editor before emitting input. Keep any draft typed since submission too.
+      const draft = ctx.ui.getEditorText();
+      ctx.ui.setEditorText(draft ? `${text}\n\n${draft}` : text);
+      ctx.ui.notify('Cambio di modello in corso da Telegram. Invia di nuovo il prompt quando è terminato.', 'warning');
+      return { action: 'handled' };
+    }
+    // shortcut: Pi has no public pending preflight API; bound the guard to 25 s until one is available.
+    if (source === 'interactive' && !streamingBehavior && ctx.isIdle()) {
+      terminalPreflightUntil = performance.now() + PREFLIGHT_TIMEOUT;
+    }
     if (source !== 'extension' || !text.startsWith(WIRE_PREFIX)) {
       const local = source === 'interactive' && !/^[!/]/.test(text.trimStart());
       if (streamingBehavior) {
@@ -206,6 +275,7 @@ export function createLiveSession(pi: ExtensionAPI) {
   });
 
   pi.on('before_agent_start', (event, ctx) => {
+    terminalPreflightUntil = 0;
     mirrorRun = undefined;
     const submitted = submittedMirror;
     submittedMirror = undefined;
@@ -296,6 +366,7 @@ export function createLiveSession(pi: ExtensionAPI) {
   }
 
   pi.on('agent_settled', ({ aborted }, ctx) => {
+    terminalPreflightUntil = 0;
     settleRemote(aborted, ctx);
     settleMirror(ctx);
     submittedMirror = undefined;
@@ -315,6 +386,184 @@ export function createLiveSession(pi: ExtensionAPI) {
     }
   }
 
+  function modelSettingsBusy(ctx: ExtensionContext): boolean {
+    return !!(changingModel || pending || performance.now() < terminalPreflightUntil || !ctx.isIdle() || ctx.hasPendingMessages());
+  }
+
+  function renderMenu(view: MenuView, ctx: ExtensionContext, models = availableModels(ctx)): TelegramReply {
+    const current = ctx.model;
+    const effort = pi.getThinkingLevel();
+    const status = `Modello attivo: ${current ? modelRef(current) : 'non selezionato'}\nRagionamento: ${current ? effort : '—'}`;
+    const actions = new Map<string, MenuAction>();
+    const keyboard: TelegramKeyboardReply['keyboard'] = [];
+    const button = (text: string, action: MenuAction) => {
+      const callback_data = randomUUID();
+      actions.set(callback_data, action);
+      return { text: text.length > 60 ? `${text.slice(0, 59).toWellFormed()}…` : text.toWellFormed(), callback_data };
+    };
+    const back = (label: string, action: MenuView) => keyboard.push([button(label, action)]);
+    function page<T>(items: T[], state: ProviderPage | ModelPage, row: (item: T) => void): string {
+      if (!items.length) return 'Nessun modello disponibile.';
+      const pages = Math.ceil(items.length / PAGE_SIZE);
+      const selected = Math.min(state.page, pages - 1);
+      items.slice(selected * PAGE_SIZE, (selected + 1) * PAGE_SIZE).forEach(row);
+      const nav = [];
+      if (selected > 0) nav.push(button('‹ Precedente', { ...state, page: selected - 1 }));
+      if (selected + 1 < pages) nav.push(button('Successiva ›', { ...state, page: selected + 1 }));
+      if (nav.length) keyboard.push(nav);
+      return `Pagina ${selected + 1}/${pages}`;
+    }
+
+    let detail: string;
+    switch (view.type) {
+      case 'providers': {
+        const names = [...new Set([...models.values()].flatMap(model => model ? [model.provider] : []))].sort();
+        detail = `Scegli un provider\n${page(names, view, provider => keyboard.push([button(
+          `${current?.provider === provider ? '✓ ' : ''}${provider}`, { type: 'models', provider, page: 0, back: view },
+        )]))}\n${modelUsage}`;
+        if (current && eligibleCurrent(current, models)) back('🧠 Thinking', { type: 'thinking', back: view });
+        break;
+      }
+      case 'models': {
+        const refs = [...models.keys()].filter(ref => models.get(ref)?.provider === view.provider).sort();
+        detail = `Scegli un modello — ${view.provider}\n${page(refs, view, ref => {
+          const model = models.get(ref)!;
+          keyboard.push([button(`${current && modelKey(current) === modelKey(model) ? '✓ ' : ''}${model.id}`,
+            { type: 'selectModel', ref, back: view })]);
+        })}`;
+        back('‹ Provider', view.back);
+        break;
+      }
+      case 'thinking': {
+        const levels = current ? thinkingLevels(current, models) : [];
+        detail = levels.length ? 'Scegli il livello di ragionamento' : 'Nessun livello di ragionamento disponibile.';
+        if (current) for (const level of levels) {
+          keyboard.push([button(`${level === effort ? '✓ ' : ''}${level}`,
+            { type: 'selectThinking', key: modelKey(current), level, view })]);
+        }
+        back(view.back.type === 'models' ? '‹ Modelli' : '‹ Provider', view.back);
+        break;
+      }
+    }
+    const text = capReply(`${status}\n\n${detail}`);
+    menu = keyboard.length ? { expiresAt: performance.now() + MENU_TTL, actions } : undefined;
+    return keyboard.length ? { text, keyboard } : text;
+  }
+
+  async function confirmSelection(target: ReplyTarget, confirmation: string, render: () => TelegramReply | undefined): Promise<void> {
+    if (target.signal.aborted) return;
+    menu = undefined;
+    let rendered: Menu | undefined;
+    try {
+      const reply = render();
+      if (reply !== undefined) {
+        rendered = menu;
+        await target.send(reply, target.signal);
+        return;
+      }
+    } catch {
+      // A newer page may have opened while the edit was in flight.
+      if (menu === rendered) menu = undefined;
+    }
+    await deliver(target, confirmation);
+  }
+
+  async function changeModel(model: Model, ctx: ExtensionContext, target: ReplyTarget,
+                             selection?: { menu: Menu; back: ModelPage }): Promise<void> {
+    changingModel = true;
+    let changed = false;
+    try {
+      changed = await pi.setModel(model);
+    } catch {
+      // Provider authentication errors may include credentials.
+    } finally {
+      changingModel = false;
+    }
+    if (changed) {
+      try {
+        // Pi emits model_select, but its built-in footer needs a redraw if thinking did not change.
+        ctx.ui.notify('Modello della sessione cambiato da Telegram.', 'info');
+      } catch {
+        // Pi may have torn down the terminal UI while authenticating.
+      }
+    }
+    const confirmation = changed ? capReply(`Modello della sessione: ${modelRef(model)}.`) : modelFailed;
+    if (selection) {
+      if (target.signal.aborted || menu !== selection.menu || performance.now() >= menu.expiresAt) return;
+      if (changed) {
+        await confirmSelection(target, confirmation, () => {
+          const current = ctx.model;
+          const models = availableModels(ctx);
+          if (current && modelKey(current) === modelKey(model) && eligibleCurrent(current, models)) {
+            return renderMenu({ type: 'thinking', back: selection.back }, ctx, models);
+          }
+        });
+        return;
+      }
+      menu = undefined;
+    }
+    await deliver(target, confirmation);
+  }
+
+  function handleModel(arg: string, ctx: ExtensionContext, send: SendTelegramReply, signal: AbortSignal): TelegramReply | undefined {
+    try {
+      if (changingModel || (arg && modelSettingsBusy(ctx))) return busy;
+      const models = availableModels(ctx);
+      if (!arg) return renderMenu(providers, ctx, models);
+      const model = models.get(arg);
+      if (!model) return `Modello non disponibile. Consulta /model.\n${modelUsage}`;
+      // A refreshed registry entry can have new settings even with the same provider and ID.
+      if (model === ctx.model) return 'Il modello richiesto è già attivo.';
+      menu = undefined;
+      void changeModel(model, ctx, { send, signal: AbortSignal.any([signal, resetController.signal]) });
+    } catch {
+      return arg ? modelFailed : menuFailed;
+    }
+  }
+
+  function handleCallback(data: string, ctx: ExtensionContext, send: SendTelegramReply, signal: AbortSignal): TelegramReply | undefined {
+    if (signal.aborted) return;
+    const active = menu;
+    if (active && performance.now() >= active.expiresAt) menu = undefined;
+    const action = menu?.actions.get(data);
+    if (!active || !action) return staleMenu;
+    try {
+      const selecting = action.type === 'selectModel' || action.type === 'selectThinking';
+      if (selecting && modelSettingsBusy(ctx)) return busy;
+      const models = availableModels(ctx);
+      switch (action.type) {
+        case 'selectModel': {
+          const model = models.get(action.ref);
+          if (!model || model.provider !== action.back.provider) {
+            menu = undefined;
+            return staleMenu;
+          }
+          if (model === ctx.model) return renderMenu({ type: 'thinking', back: action.back }, ctx, models);
+          // Consume the old buttons but keep the menu's identity until the setter settles.
+          active.actions.clear();
+          void changeModel(model, ctx, { send, signal: AbortSignal.any([signal, resetController.signal]) },
+            { menu: active, back: action.back });
+          return;
+        }
+        case 'selectThinking': {
+          const current = ctx.model;
+          if (!current || modelKey(current) !== action.key || !thinkingLevels(current, models).includes(action.level)) {
+            menu = undefined;
+            return staleMenu;
+          }
+          if (pi.getThinkingLevel() === action.level) return renderMenu(action.view, ctx, models);
+          pi.setThinkingLevel(action.level);
+          void confirmSelection({ send, signal: AbortSignal.any([signal, resetController.signal]) },
+            `Livello di ragionamento: ${action.level}.`, () => renderMenu(action.view, ctx, models));
+          return;
+        }
+        default: return renderMenu(action, ctx, models);
+      }
+    } catch {
+      return action.type === 'selectThinking' ? 'Non è stato possibile cambiare il livello di ragionamento di Pi.' : menuFailed;
+    }
+  }
+
   function handle(text: string, ctx: ExtensionContext, status: () => string, send: SendTelegramReply,
                   signal: AbortSignal, startTyping?: StartTelegramTyping): TelegramReply | undefined {
     const input = text.trim();
@@ -323,6 +572,14 @@ export function createLiveSession(pi: ExtensionAPI) {
       case '/start':
       case '/help': return help;
       case '/status': return capReply(status());
+      case '/thinking': {
+        if (changingModel) return busy;
+        try {
+          return renderMenu({ type: 'thinking', back: providers }, ctx);
+        } catch {
+          return menuFailed;
+        }
+      }
       case '/history': {
         if (historyExport && !historyExport.aborted) return 'Invio della cronologia già in corso.';
         const messages = historyMessages(ctx);
@@ -339,13 +596,15 @@ export function createLiveSession(pi: ExtensionAPI) {
           finish(starting);
         } else pending?.typing.abort();
         if (!ctx.isIdle()) ctx.abort();
-        else if (!starting) return 'Pi non ha lavoro in corso.';
+        else if (!starting) return changingModel
+          ? 'Cambio di modello in corso. Non si può interrompere.' : 'Pi non ha lavoro in corso.';
         return 'Interruzione richiesta a Pi.';
       }
     }
+    if (/^\/model(?=\s|$)/.test(input)) return handleModel(input.slice(6).trim(), ctx, send, signal);
     if (input.startsWith('/')) return 'Comando sconosciuto. Usa /help.';
     if (input.startsWith('!')) return 'I comandi shell diretti non sono disponibili da Telegram.';
-    if (pending || !ctx.isIdle()) return 'Pi è occupato. Riprova quando ha finito.';
+    if (changingModel || pending || !ctx.isIdle()) return busy;
 
     const active = AbortSignal.any([signal, resetController.signal]);
     const current: Pending = {
@@ -379,11 +638,12 @@ export function createLiveSession(pi: ExtensionAPI) {
   }
 
   function reset(): void {
+    // Revoke replies, not the host setter: it can still complete, so keep its lock until it settles.
     resetController.abort();
     resetController = new AbortController();
     mirror = undefined;
-    clearMirrorState();
+    clearSessionViews();
   }
 
-  return { handle, enableMirror, reset };
+  return { handle, handleCallback, enableMirror, reset };
 }

@@ -41,20 +41,36 @@ Pi fetches the package for you. No manual `git clone` or symlink. `pi list` show
 cd "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/git/github.com/dotCreativeAgency/pi-telegram"
 ```
 
-Save the token with the same user account that runs Pi, without `sudo`:
+In a **private terminal**, save the token with the same user account that runs Pi, without `sudo`:
 
 ```bash
 bash scripts/setup-bot.sh
 ```
 
-Paste the token **only when the script asks for it** and press Enter. You won’t see what you paste, and it won’t go into shell history. The script asks before replacing a saved token. If you already saved the right token, skip the script.
+Type or paste the token **only when you see `Telegram bot token:`**, then press Enter. The token is visible as you type or paste it by default, even if terminal echo (`ECHO`) was off before you ran the script. Bash doesn’t save what you enter at this prompt in **shell command history**, but the visible token can remain in terminal scrollback or a recording. Never pass the token as an argument or paste it into Pi or Telegram.
+
+The script asks before replacing a saved token. If you already saved the right token, skip this step. To save a token for a named bot without replacing the default bot’s token, add the name:
+
+```bash
+bash scripts/setup-bot.sh telegram2
+```
+
+**Prefer hidden input?** Run `bash scripts/setup-bot.sh --hide-token` for the default bot or `bash scripts/setup-bot.sh --hide-token telegram2` for the named bot. `--show-token` is still accepted but isn’t needed. Older checkouts or installed versions may behave differently.
+
+#### Config directory permissions
+
+The error `.config must not be writable by other users` is about the folder, **not the token**. For example, mode `775` lets the group write to it. The script warns you before asking for the token. Run this **only if you own `$HOME/.config` and don’t share it on purpose**:
+
+```bash
+chmod go-w "$HOME/.config"
+```
+
+This removes write access for the group and other users on just that folder, without changing permissions on the files inside it. Don’t use `sudo` or `-R`. Then rerun the setup command for your bot.
 
 <details>
 <summary>🔐 Where is my token stored?</summary>
 
 The default bot’s token is in `~/.config/pi-telegram/token`. Named bots go in `~/.config/pi-telegram/bots/`. Tokens are stored in plain text, outside the installed package, with private folders (`0700`) and files owned by you (`0600`). On macOS, token and configuration paths with extended permissions (ACLs) are rejected.
-
-Never put a token in a message, a Pi prompt or a shell command.
 
 </details>
 
@@ -63,7 +79,7 @@ Never put a token in a message, a Pi prompt or a shell command.
 > [!IMPORTANT]
 > **Full chat can use the same tools and permissions as Pi.** New terminal prompts and replies go to Telegram, and secrets in that text aren’t hidden. Already delivered messages can be copied or forwarded. Just want to check in? Try [read-only mode](#read-only).
 
-1. 💻 **In Pi:** If a bot is already connected, run `/telegram-off`. When Pi is idle, run `/reload`, then `/telegram-on`.
+1. 💻 **In Pi:** If a bot is already connected in this session, run `/telegram-off`. When Pi is idle, run `/reload`, then `/telegram-on` for the default bot or `/telegram-on telegram2` if you saved that named bot.
 2. 📱 **In Telegram:** Pi shows `/pair <code>`. Send that command to your bot’s **private chat**. The code has 10 letters or digits; lowercase works too. Leave out the note about the time limit.
 3. 💻 **Back in Pi:** The bot replies with `/telegram-approve <PIN>`. Paste it **only into the Pi terminal**, not Telegram, and only if you started pairing and got the PIN from your bot’s private chat. Send the code and approve the PIN within **5 minutes** of the code appearing. If Pi is busy, wait and retry with the same six-digit PIN before it expires.
 
@@ -75,11 +91,20 @@ That’s it! Send a normal Telegram message, like **“Where did we leave off?�
 | --- | --- | --- |
 | 📱 Telegram | `/help` | See what the bot can do. |
 | 📱 Telegram | `/status` | Check the project, model and whether Pi is busy. |
+| 📱 Telegram | `/model` | Tap a provider, choose a model, then set its thinking level. |
+| 📱 Telegram | `/thinking` | Open the thinking level picker for the current model. |
+| 📱 Telegram | `/model <provider/id>` | Switch models by typing the full name instead of using buttons. |
 | 📱 Telegram | `/history` | Get the text from the branch you have open in Pi, as numbered chat messages. |
 | 📱 Telegram | `/stop` | Interrupt the linked Pi, even if the task started in the terminal. |
 | 💻 Pi | `/telegram-off` | Disconnect the bot and stop forwarding. It doesn’t stop a running task or delete messages already sent. |
 
-**Busy Pi?** Telegram messages aren’t queued. Wait until Pi is free and resend. For a request that takes a little while, you may see “typing…” in Telegram. The bot sends the final answer, not a live stream. The model stays the one you picked in Pi. Direct shell commands (`!…`) and Pi slash commands aren’t run from Telegram; permission prompts stay in the terminal.
+**Busy Pi?** Telegram messages aren’t queued. Wait until Pi is free and resend. For a request that takes a little while, you may see “typing…” in Telegram. The bot sends the final answer, not a live stream. Direct shell commands (`!…`) and Pi slash commands aren’t run from Telegram; permission prompts stay in the terminal.
+
+**Three taps: provider → model → thinking.** Send `/model` to choose from the providers and models available in your Pi session. After the switch, the same panel shows the thinking levels that model supports. The ✓ marks the active choice. A model without reasoning only shows `off`. To change thinking without switching models, tap **🧠 Thinking** in the menu or send `/thinking`.
+
+Buttons work only in the paired private chat in full chat mode. If a menu has expired or you opened another one, send the command again. Pi needs to be idle for either change. Wait for the panel to show your new choice before sending another prompt, including from the terminal.
+
+**Same conversation:** model and thinking change in the linked terminal too, not in new Pi sessions. Disconnecting doesn’t cancel a model change already in progress. If you switch providers, your next prompt can send existing conversation context to the new provider.
 
 **Going out?** Leave Pi running. Over SSH, Herdr or `tmux` can keep it open when you disconnect. Exiting Pi, switching sessions or running `/reload` disconnects the bot. Pair again to reconnect.
 
@@ -157,6 +182,7 @@ None of those commands interrupts interactive Pi. Leave the broker running while
 
 | Problem | Try this |
 | --- | --- |
+| 🔒 Setup stops before asking for the token | If the error mentions `.config`, check [the folder permissions](#config-directory-permissions). |
 | ⏰ Code expired | Run `/telegram-off`, then start pairing again. Do the same if someone else tried to pair. |
 | 🔇 Bot is quiet | Check the Pi terminal for token or network errors. A polling conflict usually means the bot has a webhook or another app or session is using it. Use a dedicated bot; don’t change another service’s webhook. |
 | 💭 No “typing…” | It’s only for regular messages sent from Telegram in full chat, and quick requests may finish before it shows. Pi reports whether Telegram accepted it; not every client shows it. |

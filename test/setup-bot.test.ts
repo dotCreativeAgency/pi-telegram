@@ -73,6 +73,27 @@ test("rejects invalid names and extra arguments without echoing them or writing"
   assert.deepEqual(await readdir(home), []);
 });
 
+test("accepts one visibility flag only before the optional name and never echoes piped input", async (t) => {
+  for (const flag of ["--show-token", "--hide-token"]) {
+    const { root, bots, run } = await setup(t);
+    for (const [args, path] of [
+      [[flag], join(root, "token")],
+      [[flag, "telegram2"], join(bots, "telegram2")],
+    ] as const) {
+      const { status, output } = run([...args]);
+      assert.equal(status, 0, output);
+      assert.doesNotMatch(output, /Telegram bot token:|--hide-token/);
+      assert.equal(await readFile(path, "utf8"), `${token}\n`);
+      await privatePath(path, 0o600);
+    }
+    assert.match(run(["telegram2", flag], "").output, /Usage:/);
+    assert.match(run([flag, "telegram2", "extra"], "").output, /Usage:/);
+    for (const invalid of ["../private", "--show-token", "--hide-token"]) {
+      assert.match(run([flag, invalid], "").output, /Invalid bot name/);
+    }
+  }
+});
+
 test("rejects malformed, oversized and missing tokens without echoing or writing", async (t) => {
   const { home, run } = await setup(t);
   const invalid = [`${token}!`, ` ${token}`, token.padEnd(255, "a"), "not-a-token", ""];
@@ -105,31 +126,71 @@ test("overwrites only after explicit confirmation and replaces the file", async 
   assert.deepEqual(await readdir(root), ["token"]);
 });
 
+test("rejects a writable .config before reading and suggests a non-recursive fix", async (t) => {
+  const { config, run } = await setup(t);
+  await mkdir(config);
+  await chmod(config, 0o775);
+  const { status, output } = run(["--show-token", "telegram2"], "");
+  assert.equal(status, 1);
+  assert.equal(output, '.config must not be writable by other users. Run: chmod go-w "$HOME/.config"\n');
+  await privatePath(config, 0o775);
+  assert.deepEqual(await readdir(config), []);
+});
+
+test("rechecks the directory chain after token entry and overwrite confirmation", async (t) => {
+  const { config, root, run } = await setup(t);
+  await mkdir(config, { mode: 0o700 });
+  const stub = `
+    import childProcess from 'node:child_process';
+    import { chmodSync } from 'node:fs';
+    const spawnSync = childProcess.spawnSync;
+    let reads = 0;
+    childProcess.spawnSync = (command, args, options) => {
+      const result = spawnSync(command, args, options);
+      if (command === '/bin/bash' && ++reads === Number(process.env.WIDEN_ON_READ)) {
+        chmodSync(process.env.HOME + '/.config', 0o775);
+      }
+      return result;
+    };
+  `;
+  const NODE_OPTIONS = `--import=data:text/javascript;base64,${Buffer.from(stub).toString("base64")}`;
+  const first = run([], `${token}\n`, { NODE_OPTIONS, WIDEN_ON_READ: "1" });
+  assert.equal(first.status, 1);
+  assert.match(first.output, /chmod go-w/);
+  assert.deepEqual(await readdir(config), []);
+
+  await chmod(config, 0o700);
+  await mkdir(root, { mode: 0o700 });
+  const path = join(root, "token");
+  await writeFile(path, "old contents\n", { mode: 0o600 });
+  const second = run([], `${token}\nyes\n`, { NODE_OPTIONS, WIDEN_ON_READ: "2" });
+  assert.equal(second.status, 1);
+  assert.match(second.output, /Overwrite .*chmod go-w/);
+  assert.equal(await readFile(path, "utf8"), "old contents\n");
+  assert.deepEqual(await readdir(root), ["token"]);
+});
+
 test("rejects symlinks, nonregular targets and unexpected directory modes", async (t) => {
   const { home, config, root, bots, run } = await setup(t);
   const other = join(home, "other");
   await mkdir(other);
   await symlink(other, config);
-  assert.equal(run().status, 1);
+  assert.match(run([], "").output, /must be a real directory/);
   await rm(config);
   await mkdir(config, { mode: 0o700 });
-  await chmod(config, 0o770);
-  assert.equal(run().status, 1);
-  assert.deepEqual(await readdir(config), []);
-  await chmod(config, 0o700);
   await symlink(other, root);
-  assert.equal(run().status, 1);
+  assert.match(run([], "").output, /must be a real directory/);
   await rm(root);
   await mkdir(root, { mode: 0o755 });
-  assert.equal(run().status, 1);
+  assert.match(run([], "").output, /must have mode 0700/);
   await privatePath(root, 0o755);
   assert.deepEqual(await readdir(root), []);
   await chmod(root, 0o700);
   await symlink(other, bots);
-  assert.equal(run(["named"]).status, 1);
+  assert.match(run(["named"], "").output, /must be a real directory/);
   await rm(bots);
   await mkdir(bots, { mode: 0o750 });
-  assert.equal(run(["named"]).status, 1);
+  assert.match(run(["named"], "").output, /must have mode 0700/);
   await privatePath(bots, 0o750);
   assert.deepEqual(await readdir(bots), []);
 

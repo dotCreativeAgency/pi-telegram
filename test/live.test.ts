@@ -1,9 +1,21 @@
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
 import { mock, test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { createLiveSession, historyMessages } from '../src/live.ts';
 import type { TelegramReply } from '../src/telegram.ts';
+
+// These tests exercise prompts and history, not Pi's model capabilities.
+const liveUrl = new URL('../src/live.ts', import.meta.url).href;
+const hook = registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier === '@earendil-works/pi-ai/models' && context.parentURL === liveUrl) {
+      return { shortCircuit: true, url: 'data:text/javascript,export function getSupportedThinkingLevels() { throw new Error("Unexpected thinking lookup"); }' };
+    }
+    return next(specifier, context);
+  },
+});
+const { createLiveSession, historyMessages } = await import('../src/live.ts').finally(() => hook.deregister());
 
 function setup(branch: unknown[] = []) {
   const handlers = new Map<string, (event: object, ctx: ExtensionContext) => unknown>();

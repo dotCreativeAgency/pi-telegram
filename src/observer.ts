@@ -65,6 +65,7 @@ export function createObserver({ status, last, onPaired, onPairRequest }: {
 
   return {
     code, expiresAt, handle, approve,
-    isPaired: ({ chatId, userId }: TelegramMessage) => paired?.chatId === chatId && paired.userId === userId,
+    isPaired: ({ chatId, userId }: Pick<TelegramMessage, 'chatId' | 'userId'>) =>
+      paired?.chatId === chatId && paired.userId === userId,
   };
 }
