@@ -35,7 +35,7 @@ pi install git:github.com/dotCreativeAgency/pi-telegram
 pi list
 ```
 
-Pi fetches the package for you. No manual `git clone` or symlink. `pi list` shows the folder Pi installed it in. Go to that folder; the usual path is:
+Pi installs the package directly from GitHub. No manual `git clone`, symlink or npm install. Use the source as shown, without a version suffix, to receive updates. `pi list` shows the installed folder. Go there; the usual path is:
 
 ```bash
 cd "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/git/github.com/dotCreativeAgency/pi-telegram"
@@ -190,21 +190,18 @@ None of those commands interrupts interactive Pi. Leave the broker running while
 
 ### Update or uninstall
 
-Disconnect with `/telegram-off` in each connected Pi session.
+When the GitHub branch moves ahead of your installed copy, Pi’s interactive startup shows **Package Updates Available**. Git installs track the default branch, so the notice can also appear for commits that don’t change the package version. Installs pinned to a tag or commit don’t get this notice or advance to later releases.
 
-**To update**, run in your shell:
-
-```bash
-pi update git:github.com/dotCreativeAgency/pi-telegram
-```
-
-**To uninstall**, run in your shell:
+Disconnect with `/telegram-off` in each connected Pi session, then run in your shell:
 
 ```bash
-pi remove git:github.com/dotCreativeAgency/pi-telegram
+pi update --extensions                                      # all installed packages
+pi update git:github.com/dotCreativeAgency/pi-telegram        # only Pi Telegram
 ```
 
-Run `/reload` in each open Pi session when it’s idle to apply the change. Pair again after updating. Uninstalling keeps your token files: if you’re done with the bots, delete the files and revoke the tokens with BotFather.
+Run `/reload` when Pi is idle, or start a fresh Pi session, then pair again. On a fresh launch, Pi can show release notes from the [changelog](CHANGELOG.md) under **Extension Updates** after a version bump. The first launch with a changelog records the installed version without showing release notes.
+
+To uninstall, run `pi remove git:github.com/dotCreativeAgency/pi-telegram`, then `/reload` in any open Pi session. Your tokens are stored outside the package and survive updates and removal. If you’re done with the bots, delete their token files and revoke the tokens with BotFather.
 
 ### Switch from a manual install
 
@@ -213,6 +210,10 @@ Check your old link with `readlink "$HOME/.pi/agent/extensions/pi-telegram"`. **
 ## Local tests
 
 From the package folder, run `node --test`. The tests simulate Telegram and Pi sessions; no real token needed.
+
+## Releasing a new version
+
+Bump the SemVer version in `package.json` and add a matching `## [X.Y.Z]` entry to [CHANGELOG.md](CHANGELOG.md). Run `node --test` and merge both changes into `main` in the same commit. Tag the release commit `vX.Y.Z` and push the tag to GitHub so users can install that exact version if needed. Unpinned installs update from `main`; no npm publication is needed.
 
 ## License
 

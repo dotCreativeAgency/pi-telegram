@@ -35,7 +35,7 @@ pi install git:github.com/dotCreativeAgency/pi-telegram
 pi list
 ```
 
-Pi scarica il pacchetto per te. Non devi fare `git clone` né creare un link simbolico. `pi list` ti mostra dove è stato installato il pacchetto. Entra in quella cartella. Di solito il percorso è questo:
+Pi installa il pacchetto direttamente da GitHub. Non servono `git clone`, link simbolici o `npm install`. Usa la sorgente come sopra, senza indicare una versione, per ricevere gli aggiornamenti. `pi list` ti mostra la cartella di installazione. Entra in quella cartella: di solito il percorso è questo:
 
 ```bash
 cd "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/git/github.com/dotCreativeAgency/pi-telegram"
@@ -190,21 +190,18 @@ Nessuno di questi comandi interrompe il Pi interattivo. Lascia il broker in esec
 
 ### Aggiorna o disinstalla
 
-Usa `/telegram-off` in ogni sessione di Pi collegata.
+Quando il ramo su GitHub è più avanti della copia installata, all’avvio interattivo Pi mostra **Package Updates Available**. Le installazioni Git seguono il ramo predefinito, quindi l’avviso può comparire anche per commit che non cambiano la versione del pacchetto. Se hai fissato un tag o un commit, Pi non mostra l’avviso e non passa alle versioni successive.
 
-**Per aggiornare**, esegui nella shell:
-
-```bash
-pi update git:github.com/dotCreativeAgency/pi-telegram
-```
-
-**Per disinstallare**, esegui nella shell:
+Usa `/telegram-off` in ogni sessione di Pi collegata, poi esegui nella shell:
 
 ```bash
-pi remove git:github.com/dotCreativeAgency/pi-telegram
+pi update --extensions                                      # tutti i pacchetti installati
+pi update git:github.com/dotCreativeAgency/pi-telegram        # solo Pi Telegram
 ```
 
-Per applicare la modifica, esegui `/reload` in ogni sessione di Pi aperta, quando è libera. Dopo un aggiornamento, rifai l’abbinamento. La disinstallazione non elimina i file dei token. Se non ti servono più i bot, elimina quei file e revoca i token con BotFather.
+Usa `/reload` quando Pi è libero, oppure avvia una nuova sessione, poi rifai l’abbinamento. Dopo un cambio di versione, al successivo avvio con una nuova sessione Pi può mostrare le note del [changelog](CHANGELOG.md) sotto **Extension Updates**. Al primo avvio con un changelog, Pi registra la versione installata senza mostrare le note.
+
+Per disinstallare, usa `pi remove git:github.com/dotCreativeAgency/pi-telegram`, poi `/reload` nelle sessioni di Pi ancora aperte. I token sono salvati fuori dal pacchetto: non vengono eliminati da aggiornamenti o disinstallazione. Se non ti servono più i bot, elimina i relativi file e revoca i token con BotFather.
 
 ### Se hai installato Pi Telegram a mano
 
@@ -213,6 +210,10 @@ Controlla il vecchio link con `readlink "$HOME/.pi/agent/extensions/pi-telegram"
 ## Test locali
 
 Dalla cartella del pacchetto, esegui `node --test`. I test simulano Telegram e le sessioni di Pi: non serve un token vero.
+
+## Pubblica una nuova versione
+
+Aumenta la versione SemVer in `package.json` e aggiungi al [changelog](CHANGELOG.md) una voce `## [X.Y.Z]` con la stessa versione. Esegui `node --test` e integra entrambe le modifiche in `main` nello stesso commit. Crea il tag `vX.Y.Z` su quel commit e invialo a GitHub, così chi ne ha bisogno può installare quella versione esatta. Le installazioni non fissate a un tag o commit si aggiornano da `main`: non serve pubblicare su npm.
 
 ## Licenza
 

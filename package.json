@@ -1,9 +1,14 @@
 {
   "name": "pi-telegram",
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "description": "Connect your Pi coding agent session to a Telegram bot.",
   "private": true,
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dotCreativeAgency/pi-telegram.git"
+  },
   "keywords": ["pi-package"],
   "engines": { "node": ">=22.19.0" },
   "peerDependencies": { "@earendil-works/pi-ai": "*", "@earendil-works/pi-coding-agent": "*" },
